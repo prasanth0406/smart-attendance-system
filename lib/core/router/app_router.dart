@@ -1,0 +1,131 @@
+import 'package:go_router/go_router.dart';
+
+import '../../models/attendance_session.dart';
+import '../../models/classroom.dart';
+import '../../models/user_profile.dart';
+import '../../providers/auth_provider.dart';
+import '../../screens/auth/login_screen.dart';
+import '../../screens/auth/signup_screen.dart';
+import '../../screens/auth/splash_screen.dart';
+import '../../screens/student/mark_attendance_screen.dart';
+import '../../screens/student/student_shell_screen.dart';
+import '../../screens/teacher/class_detail_screen.dart';
+import '../../screens/teacher/session_detail_screen.dart';
+import '../../screens/teacher/start_attendance_screen.dart';
+import '../../screens/teacher/teacher_shell_screen.dart';
+
+/// Builds the application router with role-based route guards.
+GoRouter createAppRouter(AuthProvider authProvider) {
+  return GoRouter(
+    initialLocation: '/splash',
+    refreshListenable: authProvider,
+    redirect: (context, state) {
+      final location = state.matchedLocation;
+
+      if (authProvider.status == AuthStatus.initial) {
+        return location == '/splash' ? null : '/splash';
+      }
+
+      if (!authProvider.isAuthenticated) {
+        if (location == '/login' || location == '/signup') {
+          return null;
+        }
+        return '/login';
+      }
+
+      final isTeacher = authProvider.profile!.role == UserRole.teacher;
+      final defaultHome = isTeacher ? '/teacher' : '/student';
+
+      if (location == '/splash' || location == '/login' || location == '/signup') {
+        return defaultHome;
+      }
+
+      if (isTeacher && !location.startsWith('/teacher')) {
+        return '/teacher';
+      }
+      if (!isTeacher && !location.startsWith('/student')) {
+        return '/student';
+      }
+
+      return null;
+    },
+    routes: [
+      GoRoute(
+        path: '/splash',
+        builder: (context, state) => const SplashScreen(),
+      ),
+      GoRoute(
+        path: '/login',
+        builder: (context, state) => const LoginScreen(),
+      ),
+      GoRoute(
+        path: '/signup',
+        builder: (context, state) {
+          final roleParam = state.uri.queryParameters['role'];
+          final initialRole = roleParam != null
+              ? UserRole.fromString(roleParam)
+              : null;
+          return SignUpScreen(initialRole: initialRole);
+        },
+      ),
+      GoRoute(
+        path: '/teacher',
+        builder: (context, state) => const TeacherShellScreen(),
+        routes: [
+          GoRoute(
+            path: 'class/:classId',
+            builder: (context, state) {
+              final classId = state.pathParameters['classId']!;
+              final classroom = state.extra is Classroom
+                  ? state.extra as Classroom
+                  : null;
+              return ClassDetailScreen(
+                classId: classId,
+                classroom: classroom,
+              );
+            },
+          ),
+          GoRoute(
+            path: 'start-attendance',
+            builder: (context, state) {
+              final classId = state.uri.queryParameters['classId'];
+              final session = state.extra is AttendanceSession
+                  ? state.extra as AttendanceSession
+                  : null;
+              return StartAttendanceScreen(
+                initialClassId: classId,
+                activeSession: session,
+              );
+            },
+          ),
+          GoRoute(
+            path: 'session/:sessionId',
+            builder: (context, state) {
+              final sessionId = state.pathParameters['sessionId']!;
+              final session = state.extra is AttendanceSession
+                  ? state.extra as AttendanceSession
+                  : null;
+              return SessionDetailScreen(
+                sessionId: sessionId,
+                initialSession: session,
+              );
+            },
+          ),
+        ],
+      ),
+      GoRoute(
+        path: '/student',
+        builder: (context, state) => const StudentShellScreen(),
+        routes: [
+          GoRoute(
+            path: 'mark-attendance',
+            builder: (context, state) {
+              final sessionId = state.uri.queryParameters['sessionId'];
+              return MarkAttendanceScreen(initialSessionId: sessionId);
+            },
+          ),
+        ],
+      ),
+    ],
+  );
+}
