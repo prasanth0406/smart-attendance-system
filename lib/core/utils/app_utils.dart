@@ -166,6 +166,11 @@ class AppUtils {
     return _cleanRpcCodePrefix(raw);
   }
 
+  /// Returns whether [error] corresponds to a missing or expired face verification.
+  static bool isFaceRequiredError(Object error) {
+    return error.toString().toLowerCase().contains('face_required');
+  }
+
   static String _cleanRpcCodePrefix(String message) {
     const prefixes = [
       'invalid_token:',
@@ -173,6 +178,7 @@ class AppUtils {
       'not_enrolled:',
       'already_marked:',
       'ble_required:',
+      'face_required:',
     ];
     final trimmed = message.trim();
     final lower = trimmed.toLowerCase();

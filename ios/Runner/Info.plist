@@ -17,7 +17,7 @@
 	<key>CFBundleName</key>
 	<string>smart_attendance_system</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Camera access is required to scan attendance QR codes.</string>
+	<string>Camera access is required to scan attendance QR codes and verify face login.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
 	<string>Bluetooth is used to verify physical proximity to your teacher during attendance sessions.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>

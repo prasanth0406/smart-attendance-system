@@ -21,6 +21,16 @@ subprojects {
                     compileSdk = 36
                 }
             }
+            if (project.name == "tflite_flutter") {
+                tasks.withType(org.jetbrains.kotlin.gradle.tasks.KotlinCompile::class.java)
+                    .configureEach {
+                        compilerOptions {
+                            jvmTarget.set(
+                                org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11
+                            )
+                        }
+                    }
+            }
         }
     }
 }

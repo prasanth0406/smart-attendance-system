@@ -4,10 +4,55 @@ A complete Flutter + Supabase mobile and web attendance management application w
 
 ## Features
 
-- **Authentication & Role Guards (`go_router` + Supabase Auth)**
-  - Role-specific Sign In (Teacher / Student) with strict role mismatch detection
-  - Sign Up with automatic profile creation (`profiles` table via `auth.users` trigger)
-  - Password reset via email, persistent session auto-login, and logout
+  - **Authentication & Role Guards (`go_router` + Supabase Auth)**
+    - Role-specific Sign In (Teacher / Student) with strict server-side role checks and role-mismatch detection
+    - **Teacher Email OTP Sign-In** (`login_otps`, `login_password_attempts`, `login-start`, `login-verify`, `login-resend` via Brevo): Teachers enter email + password, verify a salted-SHA256 6-digit OTP emailed for 5 minutes (5-attempt max, 60s resend cooldown, 5 OTPs/hour limit, 15-min lockout on 5 wrong passwords), and persist session cleanly without re-prompting on app restart.
+    - **Student Direct Sign-In**: Students sign in with email + password only (`requires_otp: false`), with zero OTP step.
+    - Sign Up with automatic profile creation (`profiles` table via `auth.users` trigger) and password reset via email
+  - **Student-Only Attendance Face Verification (`camera`, `google_mlkit_face_detection`, `tflite_flutter`, `pgvector`)**
+
+## Student Attendance Face Verification
+
+> Teachers use email + password only and have no face enrollment, verification, or settings anywhere in the app. Face verification runs exclusively for students when tapping **Mark Attendance** (before BLE proximity check and QR/manual code submission).
+
+### Bundled Model & License
+- **Model**: `assets/models/mobile_facenet.tflite` — **Qualcomm MobileFaceNet** (`[1, 3, 112, 112]` NCHW RGB `[0.0, 1.0]` input -> L2-normalized `128`-dim embedding).
+- **License**: **Apache-2.0** (sourced from OpenWallet Foundation `multipaz`).
+
+### Threshold Constants (`AppConstants` & Edge Functions)
+- **Match Cosine Similarity Threshold**: `0.60` (`AppConstants.faceMatchCosineThreshold` / `FACE_MATCH_THRESHOLD` env default `0.60`)
+- **Enrollment Consistency Threshold**: `0.65` (`AppConstants.faceEnrollConsistencyThreshold` / `FACE_ENROLL_CONSISTENCY_THRESHOLD` env default `0.65`)
+- **Lockout Policy**: `5` consecutive failed verification attempts lock face verification for `15` minutes (`HTTP 429 rate_limited`)
+- **Verification Window**: Single-use `5`-minute `face_verifications` pass consumed by `mark_attendance`
+
+### Student Attendance Flow & On-Device Pipeline
+1. **Mark Attendance Tap**:
+   - Checks if the student has enrolled face data (`has_face_enrolled()`).
+   - **If not enrolled yet**: Shows consent text (explaining numeric embeddings only, attendance-only use, and anytime deletion in Profile), then captures **3 pose embeddings** (`front`, `left`, `right`) via `face-enroll`, and immediately continues into verification.
+   - **If enrolled**: Proceeds straight to verification.
+2. **Blink Verification (`face-verify`)**:
+   - Enforces one complete **blink** (`open -> closed -> open` via ML Kit eye-open probabilities), then silently captures up to 3 quick frames, averages and L2-normalizes the embedding off the UI thread (`Isolate.run` + `IsolateInterpreter`), and verifies on the server.
+   - On match, Supabase records a single-use 5-minute row in `face_verifications`.
+3. **Attendance Check (`mark_attendance`)**:
+   - Student proceeds to the existing **BLE proximity check -> rotating QR scanner / 6-digit code**.
+   - `mark_attendance` validates the rotating token/BLE proof AND requires an unused, unexpired `face_verifications` row for `auth.uid()` (marking it `used = true` on success, or returning `face_required` to send the student back to face verification).
+4. **Privacy Deletion (`face-delete`)**:
+   - Student Profile displays a **Delete my face data** button that deletes all stored `face_embeddings` and active `face_verifications`.
+
+### Supabase Tables & Edge Functions
+- **Migrations**:
+  - `20261205000005_face_auth_pgvector.sql`: enables `vector` (`pgvector`), creates `face_embeddings` (zero client RLS policies), and `match_face_embedding(uuid, vector(128))`.
+  - `20261206000001_student_only_face_verification.sql`: removes any teacher `face_embeddings`, renames `face_login_attempts` -> `face_verify_attempts`, creates `face_verifications` (`5`-minute single-use passes, zero client RLS policies), restricts `has_face_enrolled()` to students, and updates `mark_attendance` to enforce & consume `face_verifications`.
+  - `20261206000002_teacher_login_otps.sql`: creates `login_otps` (salted SHA-256 OTP hashes, 5-min TTL, 5 max attempts, single-use) and `login_password_attempts` (15-min lockout after 5 bad passwords), both with RLS enabled and zero client policies.
+- **Edge Functions** (`supabase/functions/`):
+  - **Teacher OTP**: `login-start` (verifies password via throwaway anon client, checks real `profiles.role`, emails teacher OTP via Brevo using `BREVO_API_KEY` + `OTP_SENDER_EMAIL` or returns `magiclink` token for students), `login-verify` (constant-time SHA-256 comparison -> `magiclink` `token_hash`), `login-resend` (60s cooldown, max 5/hour, invalidates older OTPs).
+  - **Student Face**: `face-enroll` (student-only JWT, 3 pose samples), `face-verify` (student-only JWT, single averaged embedding, lockout + 5-min verification record), `face-delete` (JWT delete).
+
+### Testing Face Attendance on a Real Phone
+1. Run `flutter run` on an Android (API 23+, arm64) or iOS (15+) phone.
+2. Sign in as a **Teacher** -> confirm no face option exists in Profile or **Start Attendance** (QR + BLE session starts immediately).
+3. Sign in as a **Student** -> tap **Scan QR / Enter Code** -> accept face consent -> capture `straight`, `slight left`, `slight right` -> blink once to verify -> pass BLE check & scan QR to mark attendance.
+4. Open **Profile -> Delete my face data** to delete embeddings and confirm the next **Mark Attendance** tap triggers enrollment again.
 - **Dynamic 10-Second Rotating QR & Fallback Code**
   - Server-side HMAC-SHA256 secrets stored in `session_secrets` (zero direct RLS table access)
   - QR rotates every 10 seconds (`{"s": session_id, "t": token}`) aligned to the server's 10-second slot boundary with early prefetch and a 10-second grace window (`slot` and `slot - 1`) for network lag

@@ -16,6 +16,7 @@ class StudentProvider extends ChangeNotifier {
   bool _isLoading = false;
   bool _isSubmitting = false;
   String? _errorMessage;
+  bool _lastErrorRequiresFace = false;
 
   List<Classroom> _classes = [];
   List<AttendanceSession> _activeSessions = [];
@@ -24,6 +25,7 @@ class StudentProvider extends ChangeNotifier {
   bool get isLoading => _isLoading;
   bool get isSubmitting => _isSubmitting;
   String? get errorMessage => _errorMessage;
+  bool get lastErrorRequiresFace => _lastErrorRequiresFace;
 
   List<Classroom> get classes => _classes;
   List<AttendanceSession> get activeSessions => _activeSessions;
@@ -53,6 +55,7 @@ class StudentProvider extends ChangeNotifier {
     _activeSessions = [];
     _history = [];
     _errorMessage = null;
+    _lastErrorRequiresFace = false;
     notifyListeners();
   }
 
@@ -112,6 +115,7 @@ class StudentProvider extends ChangeNotifier {
   }) async {
     _isSubmitting = true;
     _errorMessage = null;
+    _lastErrorRequiresFace = false;
     notifyListeners();
 
     try {
@@ -124,6 +128,7 @@ class StudentProvider extends ChangeNotifier {
       await loadAll(studentId);
       return result;
     } catch (e) {
+      _lastErrorRequiresFace = AppUtils.isFaceRequiredError(e);
       _errorMessage = AppUtils.extractErrorMessage(e);
       return null;
     } finally {

@@ -155,6 +155,10 @@ class ProfileTab extends StatelessWidget {
               },
             ),
           ),
+          if (!isTeacher) ...[
+            const SizedBox(height: 16),
+            const _StudentFacePrivacyButton(),
+          ],
           const SizedBox(height: 24),
           FilledButton.icon(
             style: FilledButton.styleFrom(
@@ -276,5 +280,63 @@ class ProfileTab extends StatelessWidget {
 
     nameCtrl.dispose();
     idCtrl.dispose();
+  }
+}
+
+class _StudentFacePrivacyButton extends StatelessWidget {
+  const _StudentFacePrivacyButton();
+
+  Future<void> _confirmDelete(BuildContext context) async {
+    final auth = context.read<AuthProvider>();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Face Data'),
+        content: const Text(
+          'This permanently deletes your stored face embeddings from the server. You will be asked to enroll again the next time you mark attendance.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: AppTheme.absentColor,
+              minimumSize: const Size(96, 42),
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed == true && context.mounted) {
+      final ok = await auth.deleteFaceData();
+      if (!context.mounted) return;
+      AppUtils.showSnackBar(
+        context,
+        ok
+            ? 'Your face data has been deleted.'
+            : (auth.errorMessage ?? 'Could not delete your face data.'),
+        isSuccess: ok,
+        isError: !ok,
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final auth = context.watch<AuthProvider>();
+    return OutlinedButton.icon(
+      style: OutlinedButton.styleFrom(
+        foregroundColor: AppTheme.absentColor,
+        side: BorderSide(color: AppTheme.absentColor.withValues(alpha: 0.45)),
+      ),
+      onPressed: auth.isLoading ? null : () => _confirmDelete(context),
+      icon: const Icon(Icons.delete_outline_rounded),
+      label: const Text('Delete my face data'),
+    );
   }
 }

@@ -10,12 +10,18 @@ import '../../models/attendance_session.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/student_provider.dart';
 import '../../services/ble_service.dart';
+import '../../services/face_auth_service.dart';
+import '../../services/face_embedding_service.dart';
 import '../../widgets/empty_state.dart';
+import '../../widgets/face_camera_capture.dart';
 import '../../widgets/status_badge.dart';
+import 'face_enroll_screen.dart';
 
 enum _MarkMode { scan, manual }
 
 enum _BleStepStatus { idle, searching, connected, error }
+
+enum _FaceGateStatus { checking, needsVerification, verified }
 
 /// Student Mark Attendance screen enforcing optional BLE proximity verification
 /// before unlocking the rotating QR scanner and rotating 6-digit code entry.
@@ -50,6 +56,10 @@ class _MarkAttendanceScreenState extends State<MarkAttendanceScreen>
   MarkAttendanceResult? _successResult;
   String? _errorResult;
 
+  _FaceGateStatus _faceGate = _FaceGateStatus.checking;
+  bool _faceSubmitting = false;
+  String? _faceError;
+
   bool get _supportsScanner =>
       kIsWeb ||
       defaultTargetPlatform == TargetPlatform.android ||
@@ -65,7 +75,80 @@ class _MarkAttendanceScreenState extends State<MarkAttendanceScreen>
     _mode = _supportsScanner ? _MarkMode.scan : _MarkMode.manual;
     _selectedSessionId = widget.initialSessionId;
 
-    WidgetsBinding.instance.addPostFrameCallback((_) => _initializeSessions());
+    WidgetsBinding.instance.addPostFrameCallback((_) => _startFaceGateFlow());
+  }
+
+  Future<void> _startFaceGateFlow() async {
+    if (!mounted) return;
+    setState(() {
+      _faceGate = _FaceGateStatus.checking;
+      _faceSubmitting = false;
+      _faceError = null;
+    });
+
+    final auth = context.read<AuthProvider>();
+    bool enrolled = false;
+    try {
+      enrolled = await auth.checkStudentFaceEnrolled();
+    } catch (e) {
+      if (!mounted) return;
+      final msg = AppUtils.extractErrorMessage(e);
+      AppUtils.showSnackBar(context, msg, isError: true);
+      setState(() {
+        _faceGate = _FaceGateStatus.needsVerification;
+        _faceError = msg;
+      });
+      return;
+    }
+    if (!mounted) return;
+
+    if (!enrolled) {
+      final didEnroll = await Navigator.of(context).push<bool>(
+        MaterialPageRoute<bool>(builder: (_) => const FaceEnrollScreen()),
+      );
+      if (!mounted) return;
+      if (didEnroll != true) {
+        Navigator.of(context).pop();
+        return;
+      }
+    }
+
+    setState(() {
+      _faceGate = _FaceGateStatus.needsVerification;
+      _faceError = null;
+    });
+  }
+
+  Future<void> _handleVerificationSamples(
+    List<FaceSamplePayload> samples,
+  ) async {
+    if (!mounted) return;
+    setState(() {
+      _faceSubmitting = true;
+      _faceError = null;
+    });
+
+    final auth = context.read<AuthProvider>();
+    final averaged = FaceEmbeddingService.averageAndNormalizeEmbeddings(
+      samples.map((s) => s.embedding).toList(growable: false),
+    );
+    final ok = await auth.verifyStudentFace(averaged);
+    if (!mounted) return;
+
+    if (ok) {
+      setState(() {
+        _faceSubmitting = false;
+        _faceGate = _FaceGateStatus.verified;
+        _faceError = null;
+      });
+      await _initializeSessions();
+    } else {
+      setState(() {
+        _faceSubmitting = false;
+        _faceError = auth.errorMessage ??
+            'Face not recognized. Improve lighting, blink once, and retry.';
+      });
+    }
   }
 
   @override
@@ -229,6 +312,21 @@ class _MarkAttendanceScreenState extends State<MarkAttendanceScreen>
         'Attendance marked as ${result.status.label}!',
         isSuccess: true,
       );
+    } else if (student.lastErrorRequiresFace) {
+      await _scannerCtrl?.stop();
+      if (!mounted) return;
+      final msg = student.errorMessage ??
+          'Face verification expired. Please verify your face again.';
+      setState(() {
+        _handledScan = false;
+        _successResult = null;
+        _errorResult = null;
+        _bleStatus = _BleStepStatus.idle;
+        _faceGate = _FaceGateStatus.needsVerification;
+        _faceSubmitting = false;
+        _faceError = msg;
+      });
+      AppUtils.showSnackBar(context, msg, isError: true);
     } else {
       final msg = student.errorMessage ?? 'Could not mark attendance.';
       setState(() => _errorResult = msg);
@@ -268,16 +366,59 @@ class _MarkAttendanceScreenState extends State<MarkAttendanceScreen>
       appBar: AppBar(
         title: const Text('Mark Attendance'),
         actions: [
-          IconButton(
-            tooltip: 'Refresh sessions',
-            icon: const Icon(Icons.refresh_rounded),
-            onPressed: _initializeSessions,
-          ),
+          if (_faceGate == _FaceGateStatus.verified)
+            IconButton(
+              tooltip: 'Refresh sessions',
+              icon: const Icon(Icons.refresh_rounded),
+              onPressed: _initializeSessions,
+            ),
         ],
       ),
-      body: student.isLoading && sessions.isEmpty
+      body: _faceGate == _FaceGateStatus.checking
           ? const Center(child: CircularProgressIndicator())
-          : sessions.isEmpty
+          : _faceGate == _FaceGateStatus.needsVerification
+              ? SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(20, 14, 20, 24),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 440),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text(
+                            'Verify Your Face',
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            'Blink once naturally while looking straight at the camera before continuing to Bluetooth & QR verification.',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                          FaceCameraCapture(
+                            poseSteps: const [
+                              FacePoseStep.front,
+                              FacePoseStep.front,
+                              FacePoseStep.front,
+                            ],
+                            requireBlinkLiveness: true,
+                            silentVerificationCapture: true,
+                            isSubmitting: _faceSubmitting,
+                            errorText: _faceError,
+                            onSamplesCaptured: _handleVerificationSamples,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                )
+              : student.isLoading && sessions.isEmpty
+                  ? const Center(child: CircularProgressIndicator())
+                  : sessions.isEmpty
               ? EmptyState(
                   icon: Icons.bluetooth_searching_rounded,
                   title: 'No active sessions available',

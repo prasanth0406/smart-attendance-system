@@ -5,6 +5,7 @@ import '../../models/classroom.dart';
 import '../../models/user_profile.dart';
 import '../../providers/auth_provider.dart';
 import '../../screens/auth/login_screen.dart';
+import '../../screens/auth/otp_verify_screen.dart';
 import '../../screens/auth/signup_screen.dart';
 import '../../screens/auth/splash_screen.dart';
 import '../../screens/student/mark_attendance_screen.dart';
@@ -27,6 +28,9 @@ GoRouter createAppRouter(AuthProvider authProvider) {
       }
 
       if (!authProvider.isAuthenticated) {
+        if (authProvider.pendingOtpChallenge != null) {
+          return location == '/otp-verify' ? null : '/otp-verify';
+        }
         if (location == '/login' || location == '/signup') {
           return null;
         }
@@ -36,7 +40,10 @@ GoRouter createAppRouter(AuthProvider authProvider) {
       final isTeacher = authProvider.profile!.role == UserRole.teacher;
       final defaultHome = isTeacher ? '/teacher' : '/student';
 
-      if (location == '/splash' || location == '/login' || location == '/signup') {
+      if (location == '/splash' ||
+          location == '/login' ||
+          location == '/otp-verify' ||
+          location == '/signup') {
         return defaultHome;
       }
 
@@ -57,6 +64,10 @@ GoRouter createAppRouter(AuthProvider authProvider) {
       GoRoute(
         path: '/login',
         builder: (context, state) => const LoginScreen(),
+      ),
+      GoRoute(
+        path: '/otp-verify',
+        builder: (context, state) => const OtpVerifyScreen(),
       ),
       GoRoute(
         path: '/signup',

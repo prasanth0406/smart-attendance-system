@@ -1,9 +1,17 @@
+import 'dart:io';
+
+import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
+import 'package:image/image.dart' as img;
 import 'package:smart_attendance_system/core/utils/app_utils.dart';
 import 'package:smart_attendance_system/models/attendance_record.dart';
 import 'package:smart_attendance_system/models/report_models.dart';
 import 'package:smart_attendance_system/models/user_profile.dart';
+import 'package:smart_attendance_system/screens/auth/otp_verify_screen.dart';
+import 'package:smart_attendance_system/services/face_embedding_service.dart';
 import 'package:smart_attendance_system/widgets/status_badge.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -146,5 +154,248 @@ void main() {
     expect(find.text('Present'), findsOneWidget);
     expect(find.text('Late'), findsOneWidget);
     expect(find.text('Absent'), findsOneWidget);
+  });
+
+  group('FaceEmbeddingService', () {
+    test('l2Normalize and cosineSimilarity compute accurate unit similarities',
+        () {
+      final normA = FaceEmbeddingService.l2Normalize([3.0, 4.0, 0.0]);
+      expect(normA[0], closeTo(0.6, 1e-6));
+      expect(normA[1], closeTo(0.8, 1e-6));
+      expect(
+        FaceEmbeddingService.cosineSimilarity(normA, normA),
+        closeTo(1.0, 1e-6),
+      );
+      expect(
+        FaceEmbeddingService.cosineSimilarity([1.0, 0.0], [0.0, 1.0]),
+        closeTo(0.0, 1e-6),
+      );
+      expect(
+        FaceEmbeddingService.cosineSimilarity([1.0, 0.0], [-1.0, 0.0]),
+        closeTo(-1.0, 1e-6),
+      );
+
+      final consistent = [
+        FaceEmbeddingService.l2Normalize([1.0, 0.1, 0.0]),
+        FaceEmbeddingService.l2Normalize([1.0, 0.15, 0.0]),
+        FaceEmbeddingService.l2Normalize([1.0, 0.05, 0.0]),
+      ];
+      expect(
+        FaceEmbeddingService.meanPairwiseCosineSimilarity(consistent),
+        greaterThan(0.65),
+      );
+
+      final averaged = FaceEmbeddingService.averageAndNormalizeEmbeddings([
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+      ]);
+      expect(averaged[0], closeTo(0.7071067, 1e-5));
+      expect(averaged[1], closeTo(0.7071067, 1e-5));
+      expect(FacePoseStep.values.map((e) => e.wireName).toList(), [
+        'front',
+        'left',
+        'right',
+      ]);
+      expect(
+        AppUtils.isFaceRequiredError(
+          const PostgrestException(message: 'face_required: Expired pass'),
+        ),
+        isTrue,
+      );
+      expect(
+        maskEmailAddress('prasanthpalchuri0406@gmail.com'),
+        'pr***6@gmail.com',
+      );
+    });
+
+    test('cropAndAlignFace + imageToFloatInput112 normalize RGB to [0, 1]', () {
+      final synthetic = img.Image(width: 240, height: 240);
+      synthetic.clear(img.ColorRgb8(255, 128, 0));
+
+      final aligned = FaceEmbeddingService.cropAndAlignFace(
+        synthetic,
+        boundingBox: const Rect.fromLTWH(40, 40, 160, 160),
+      );
+      expect(aligned.width, 112);
+      expect(aligned.height, 112);
+
+      final tensor = FaceEmbeddingService.imageToFloatInput112(aligned);
+      expect(tensor.length, 1);
+      expect(tensor[0].length, 112);
+      expect(tensor[0][0].length, 112);
+      expect(tensor[0][56][56][0], closeTo(1.0, 1e-3));
+      expect(tensor[0][56][56][1], closeTo(128 / 255.0, 1e-2));
+      expect(tensor[0][56][56][2], closeTo(0.0, 1e-3));
+
+      final nchw = FaceEmbeddingService.imageToFloatInputNchw112(aligned);
+      expect(nchw.length, 1);
+      expect(nchw[0].length, 3);
+      expect(nchw[0][0].length, 112);
+      expect(nchw[0][0][0].length, 112);
+      expect(nchw[0][0][56][56], closeTo(1.0, 1e-3));
+      expect(nchw[0][1][56][56], closeTo(128 / 255.0, 1e-2));
+      expect(nchw[0][2][56][56], closeTo(0.0, 1e-3));
+    });
+
+    test('MobileFaceNet TFLite asset is bundled cleanly', () {
+      final modelFile = File('assets/models/mobile_facenet.tflite');
+      expect(modelFile.existsSync(), isTrue);
+      expect(modelFile.lengthSync(), greaterThan(1000000));
+    });
+
+    test('computeInputImageRotation applies front/back and OS compensation',
+        () {
+      // Android front camera (sensor 270) across orientations
+      expect(
+        FaceEmbeddingService.computeInputImageRotation(
+          sensorOrientation: 270,
+          deviceOrientation: DeviceOrientation.portraitUp,
+          isFrontCamera: true,
+          isIOS: false,
+        ),
+        InputImageRotation.rotation270deg,
+      );
+      expect(
+        FaceEmbeddingService.computeInputImageRotation(
+          sensorOrientation: 270,
+          deviceOrientation: DeviceOrientation.landscapeLeft,
+          isFrontCamera: true,
+          isIOS: false,
+        ),
+        InputImageRotation.rotation0deg,
+      );
+      expect(
+        FaceEmbeddingService.computeInputImageRotation(
+          sensorOrientation: 270,
+          deviceOrientation: DeviceOrientation.portraitDown,
+          isFrontCamera: true,
+          isIOS: false,
+        ),
+        InputImageRotation.rotation90deg,
+      );
+
+      // Android back camera (sensor 90)
+      expect(
+        FaceEmbeddingService.computeInputImageRotation(
+          sensorOrientation: 90,
+          deviceOrientation: DeviceOrientation.landscapeLeft,
+          isFrontCamera: false,
+          isIOS: false,
+        ),
+        InputImageRotation.rotation0deg,
+      );
+
+      // iOS passes sensorOrientation directly
+      expect(
+        FaceEmbeddingService.computeInputImageRotation(
+          sensorOrientation: 90,
+          deviceOrientation: DeviceOrientation.landscapeLeft,
+          isFrontCamera: true,
+          isIOS: true,
+        ),
+        InputImageRotation.rotation90deg,
+      );
+    });
+
+    test(
+        'buildInputImageFromPlanes combines NV21 planes and converts BGRA8888 / YUV420 cleanly',
+        () {
+      const width = 4;
+      const height = 4;
+      const expectedNv21Size = width * height + (width * height ~/ 2); // 24
+
+      // Multi-plane NV21 (e.g., Y plane + VU plane) with extra trailing padding
+      final yPlane = Uint8List.fromList(List.filled(width * height, 120));
+      final vuPlaneWithPadding = Uint8List.fromList([
+        ...List.filled(width * height ~/ 2, 128),
+        0,
+        0,
+        0,
+        0,
+      ]);
+
+      final nv21Input = FaceEmbeddingService.buildInputImageFromPlanes(
+        width: width,
+        height: height,
+        formatGroup: ImageFormatGroup.nv21,
+        planes: [
+          RawCameraPlane(bytes: yPlane, bytesPerRow: width),
+          RawCameraPlane(bytes: vuPlaneWithPadding, bytesPerRow: width),
+        ],
+        rotation: InputImageRotation.rotation270deg,
+        isAndroid: true,
+        isIOS: false,
+      );
+      expect(nv21Input, isNotNull);
+      expect(nv21Input!.bytes!.length, expectedNv21Size);
+      expect(nv21Input.metadata?.format, InputImageFormat.nv21);
+      expect(nv21Input.metadata?.rotation, InputImageRotation.rotation270deg);
+      expect(nv21Input.metadata?.size, const Size(4, 4));
+      expect(nv21Input.metadata?.bytesPerRow, width);
+
+      // 3-plane YUV420 fallback -> NV21
+      final uPlane = Uint8List.fromList(List.filled(width * height ~/ 4, 110));
+      final vPlane = Uint8List.fromList(List.filled(width * height ~/ 4, 140));
+      final yuvInput = FaceEmbeddingService.buildInputImageFromPlanes(
+        width: width,
+        height: height,
+        formatGroup: ImageFormatGroup.yuv420,
+        planes: [
+          RawCameraPlane(bytes: yPlane, bytesPerRow: width, bytesPerPixel: 1),
+          RawCameraPlane(
+            bytes: uPlane,
+            bytesPerRow: width ~/ 2,
+            bytesPerPixel: 1,
+          ),
+          RawCameraPlane(
+            bytes: vPlane,
+            bytesPerRow: width ~/ 2,
+            bytesPerPixel: 1,
+          ),
+        ],
+        rotation: InputImageRotation.rotation90deg,
+        isAndroid: true,
+        isIOS: false,
+      );
+      expect(yuvInput, isNotNull);
+      expect(yuvInput!.bytes!.length, expectedNv21Size);
+      expect(yuvInput.metadata?.format, InputImageFormat.nv21);
+      // NV21 interleaves V then U after Y plane
+      expect(yuvInput.bytes![width * height], 140);
+      expect(yuvInput.bytes![width * height + 1], 110);
+
+      // iOS BGRA8888
+      final bgraBytes = Uint8List.fromList(List.filled(width * height * 4, 90));
+      final bgraInput = FaceEmbeddingService.buildInputImageFromPlanes(
+        width: width,
+        height: height,
+        formatGroup: ImageFormatGroup.bgra8888,
+        planes: [RawCameraPlane(bytes: bgraBytes, bytesPerRow: width * 4)],
+        rotation: InputImageRotation.rotation0deg,
+        isAndroid: false,
+        isIOS: true,
+      );
+      expect(bgraInput, isNotNull);
+      expect(bgraInput!.bytes!.length, width * height * 4);
+      expect(bgraInput.metadata?.format, InputImageFormat.bgra8888);
+      expect(bgraInput.metadata?.bytesPerRow, width * 4);
+
+      // Verify upright image rotation swaps non-square dimensions cleanly
+      final upright = FaceEmbeddingService.rawPlanesToUprightImage(
+        width: 6,
+        height: 4,
+        formatGroup: ImageFormatGroup.nv21,
+        planes: [
+          RawCameraPlane(
+            bytes: Uint8List(6 * 4 + (6 * 4 ~/ 2)),
+            bytesPerRow: 6,
+          ),
+        ],
+        rotationDegrees: 270,
+      );
+      expect(upright, isNotNull);
+      expect(upright!.width, 4);
+      expect(upright.height, 6);
+    });
   });
 }

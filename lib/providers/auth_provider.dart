@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../core/utils/app_utils.dart';
 import '../models/user_profile.dart';
 import '../services/auth_service.dart';
+import '../services/face_auth_service.dart';
 
 enum AuthStatus {
   initial,
@@ -13,12 +14,17 @@ enum AuthStatus {
   unauthenticated,
 }
 
-/// Manages authentication state, role verification, profile data, and app theme mode.
+/// Manages authentication state, role verification, student-only face
+/// enrollment/deletion helpers, profile data, and theme mode.
 class AuthProvider extends ChangeNotifier {
-  AuthProvider({AuthService? authService})
-      : _authService = authService ?? AuthService();
+  AuthProvider({
+    AuthService? authService,
+    FaceAuthService? faceAuthService,
+  })  : _authService = authService ?? AuthService(),
+        _faceAuthService = faceAuthService ?? FaceAuthService();
 
   final AuthService _authService;
+  final FaceAuthService _faceAuthService;
   StreamSubscription<AuthState>? _authSub;
 
   AuthStatus _status = AuthStatus.initial;
@@ -28,13 +34,22 @@ class AuthProvider extends ChangeNotifier {
   bool _suppressAuthEvents = false;
   ThemeMode _themeMode = ThemeMode.system;
 
+  bool _hasFaceEnrolled = false;
+  OtpChallengeResult? _pendingOtpChallenge;
+  String? _pendingOtpCode;
+
   AuthStatus get status => _status;
   UserProfile? get profile => _profile;
   bool get isLoading => _isLoading;
   String? get errorMessage => _errorMessage;
+  String? get pendingOtpErrorCode => _pendingOtpCode;
+  OtpChallengeResult? get pendingOtpChallenge => _pendingOtpChallenge;
   ThemeMode get themeMode => _themeMode;
   bool get isAuthenticated =>
       _status == AuthStatus.authenticated && _profile != null;
+
+  bool get hasFaceEnrolled =>
+      _profile?.role == UserRole.student && _hasFaceEnrolled;
 
   void toggleThemeMode() {
     if (_themeMode == ThemeMode.dark) {
@@ -51,13 +66,46 @@ class AuthProvider extends ChangeNotifier {
   }
 
   void clearError() {
-    if (_errorMessage != null) {
+    if (_errorMessage != null || _pendingOtpCode != null) {
       _errorMessage = null;
+      _pendingOtpCode = null;
       notifyListeners();
     }
   }
 
-  /// Initializes session restoration and subscribes to Supabase auth events.
+  /// Clears any pending teacher email-OTP challenge and returns to login.
+  void cancelOtpChallenge() {
+    _pendingOtpChallenge = null;
+    _errorMessage = null;
+    _pendingOtpCode = null;
+    notifyListeners();
+  }
+
+  Future<void> _refreshFaceEnrollmentStatus(UserProfile user) async {
+    if (user.role != UserRole.student) {
+      _hasFaceEnrolled = false;
+      return;
+    }
+    try {
+      _hasFaceEnrolled = await _faceAuthService.hasFaceEnrolled();
+    } catch (_) {
+      _hasFaceEnrolled = false;
+    }
+  }
+
+  /// Checks whether the signed-in student has enrolled face data on the server.
+  Future<bool> checkStudentFaceEnrolled() async {
+    final current = _profile;
+    if (current == null || current.role != UserRole.student) {
+      _hasFaceEnrolled = false;
+      return false;
+    }
+    _hasFaceEnrolled = await _faceAuthService.hasFaceEnrolled();
+    notifyListeners();
+    return _hasFaceEnrolled;
+  }
+
+  /// Initializes session restoration and auth state subscription.
   Future<void> init() async {
     await _restoreSession();
 
@@ -69,6 +117,7 @@ class AuthProvider extends ChangeNotifier {
       if (event == AuthChangeEvent.signedOut) {
         _profile = null;
         _status = AuthStatus.unauthenticated;
+        _hasFaceEnrolled = false;
         notifyListeners();
       } else if (event == AuthChangeEvent.signedIn ||
           event == AuthChangeEvent.tokenRefreshed) {
@@ -86,6 +135,7 @@ class AuthProvider extends ChangeNotifier {
     if (session == null || user == null) {
       _profile = null;
       _status = AuthStatus.unauthenticated;
+      _hasFaceEnrolled = false;
       notifyListeners();
       return;
     }
@@ -99,6 +149,7 @@ class AuthProvider extends ChangeNotifier {
       if (loaded != null) {
         _profile = loaded;
         _status = AuthStatus.authenticated;
+        await _refreshFaceEnrollmentStatus(loaded);
       } else {
         await _authService.signOut();
         _profile = null;
@@ -111,7 +162,9 @@ class AuthProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Signs in with email + password and verifies the selected [expectedRole].
+  /// Starts sign-in via `login-start`.
+  /// - Teachers enter [pendingOtpChallenge] and navigate to `/otp-verify`.
+  /// - Students verify immediately and enter `/student`.
   Future<bool> signIn({
     required String email,
     required String password,
@@ -119,21 +172,38 @@ class AuthProvider extends ChangeNotifier {
   }) async {
     _isLoading = true;
     _errorMessage = null;
+    _pendingOtpCode = null;
+    _pendingOtpChallenge = null;
     _suppressAuthEvents = true;
     notifyListeners();
 
     try {
-      final profile = await _authService.signInWithRole(
+      final result = await _authService.signInWithRole(
         email: email,
         password: password,
         expectedRole: expectedRole,
       );
-      _profile = profile;
+      if (result.requiresOtp && result.otpChallenge != null) {
+        _pendingOtpChallenge = result.otpChallenge;
+        _status = AuthStatus.unauthenticated;
+        return true;
+      }
+
+      _profile = result.profile;
       _status = AuthStatus.authenticated;
+      if (result.profile != null) {
+        await _refreshFaceEnrollmentStatus(result.profile!);
+      }
       return true;
     } on RoleMismatchException catch (e) {
       _profile = null;
       _status = AuthStatus.unauthenticated;
+      _errorMessage = e.message;
+      return false;
+    } on OtpAuthException catch (e) {
+      _profile = null;
+      _status = AuthStatus.unauthenticated;
+      _pendingOtpCode = e.code;
       _errorMessage = e.message;
       return false;
     } catch (e) {
@@ -148,8 +218,138 @@ class AuthProvider extends ChangeNotifier {
     }
   }
 
+  /// Verifies the teacher's 6-digit OTP via `login-verify` -> `verifyOTP`.
+  Future<bool> verifyTeacherOtp(String otp) async {
+    final challenge = _pendingOtpChallenge;
+    if (challenge == null) return false;
+
+    _isLoading = true;
+    _errorMessage = null;
+    _pendingOtpCode = null;
+    _suppressAuthEvents = true;
+    notifyListeners();
+
+    try {
+      final profile = await _authService.verifyTeacherOtp(
+        challenge: challenge,
+        otp: otp,
+      );
+      _pendingOtpChallenge = null;
+      _profile = profile;
+      _status = AuthStatus.authenticated;
+      await _refreshFaceEnrollmentStatus(profile);
+      return true;
+    } on RoleMismatchException catch (e) {
+      _pendingOtpChallenge = null;
+      _profile = null;
+      _status = AuthStatus.unauthenticated;
+      _errorMessage = e.message;
+      return false;
+    } on OtpAuthException catch (e) {
+      _pendingOtpCode = e.code;
+      _errorMessage = e.message;
+      return false;
+    } catch (e) {
+      _errorMessage = AppUtils.extractErrorMessage(e);
+      return false;
+    } finally {
+      _suppressAuthEvents = false;
+      _isLoading = false;
+      notifyListeners();
+    }
+  }
+
+  /// Resends a fresh teacher OTP email and updates countdown parameters.
+  Future<OtpChallengeResult?> resendTeacherOtp() async {
+    final challenge = _pendingOtpChallenge;
+    if (challenge == null) return null;
+
+    _isLoading = true;
+    _errorMessage = null;
+    _pendingOtpCode = null;
+    notifyListeners();
+
+    try {
+      final updated = await _authService.resendTeacherOtp(challenge);
+      _pendingOtpChallenge = updated;
+      return updated;
+    } on OtpAuthException catch (e) {
+      _pendingOtpCode = e.code;
+      _errorMessage = e.message;
+      return null;
+    } catch (e) {
+      _errorMessage = AppUtils.extractErrorMessage(e);
+      return null;
+    } finally {
+      _isLoading = false;
+      notifyListeners();
+    }
+  }
+
+  /// Enrolls 3 pose face samples for the currently signed-in student.
+  Future<bool> enrollStudentFaceSamples(List<FaceSamplePayload> samples) async {
+    final current = _profile;
+    if (current == null || current.role != UserRole.student) {
+      _errorMessage = 'Face enrollment is only available for students.';
+      notifyListeners();
+      return false;
+    }
+
+    _errorMessage = null;
+    try {
+      await _faceAuthService.enrollStudentFace(samples: samples);
+      _hasFaceEnrolled = true;
+      notifyListeners();
+      return true;
+    } catch (e) {
+      _errorMessage = AppUtils.extractErrorMessage(e);
+      notifyListeners();
+      return false;
+    }
+  }
+
+  /// Verifies the signed-in student's face against `face-verify`.
+  Future<bool> verifyStudentFace(List<double> embedding) async {
+    final current = _profile;
+    if (current == null || current.role != UserRole.student) {
+      _errorMessage = 'Face verification is only available for students.';
+      notifyListeners();
+      return false;
+    }
+
+    _errorMessage = null;
+    try {
+      await _faceAuthService.verifyStudentFace(embedding: embedding);
+      return true;
+    } catch (e) {
+      _errorMessage = AppUtils.extractErrorMessage(e);
+      notifyListeners();
+      return false;
+    }
+  }
+
+  /// Deletes all enrolled face data for the currently signed-in student.
+  Future<bool> deleteFaceData() async {
+    final current = _profile;
+    if (current == null || current.role != UserRole.student) return false;
+
+    _isLoading = true;
+    _errorMessage = null;
+    notifyListeners();
+    try {
+      await _faceAuthService.deleteFaceEnrollment();
+      _hasFaceEnrolled = false;
+      return true;
+    } catch (e) {
+      _errorMessage = AppUtils.extractErrorMessage(e);
+      return false;
+    } finally {
+      _isLoading = false;
+      notifyListeners();
+    }
+  }
+
   /// Creates a new Teacher or Student account.
-  /// Returns a [SignUpResult] so the UI can inform the user if email confirmation is required.
   Future<SignUpResult?> signUp({
     required String fullName,
     required String email,
@@ -176,6 +376,7 @@ class AuthProvider extends ChangeNotifier {
       if (!result.requiresEmailConfirmation && result.profile != null) {
         _profile = result.profile;
         _status = AuthStatus.authenticated;
+        await _refreshFaceEnrollmentStatus(result.profile!);
       } else {
         _profile = null;
         _status = AuthStatus.unauthenticated;
@@ -246,6 +447,9 @@ class AuthProvider extends ChangeNotifier {
     } finally {
       _profile = null;
       _status = AuthStatus.unauthenticated;
+      _hasFaceEnrolled = false;
+      _pendingOtpChallenge = null;
+      _pendingOtpCode = null;
       _errorMessage = null;
       _isLoading = false;
       notifyListeners();

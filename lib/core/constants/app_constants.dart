@@ -38,4 +38,17 @@ class AppConstants {
 
   /// Timeout for fresh quick BLE re-check right after QR scan / code submit.
   static const Duration bleQuickVerifyTimeout = Duration(seconds: 5);
+
+  /// Cosine similarity threshold for face embedding match (0.60 default).
+  static const double faceMatchCosineThreshold = 0.60;
+
+  /// Minimum mean pairwise cosine similarity across enrollment samples.
+  static const double faceEnrollConsistencyThreshold = 0.65;
+
+  /// Model asset path, geometry, and version identifier stored in `face_embeddings`.
+  static const int faceInputSize = 112;
+  static const int faceEmbeddingDimensions = 128;
+  static const String faceModelAssetPath =
+      'assets/models/mobile_facenet.tflite';
+  static const String faceModelVersion = 'mobilefacenet_v1_112_128';
 }

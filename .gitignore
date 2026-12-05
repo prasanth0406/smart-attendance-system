@@ -48,6 +48,10 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+/android/build/
+
+# Supabase local CLI state
+supabase/.temp/
 
 # Widget Preview related
 .widget_preview/
