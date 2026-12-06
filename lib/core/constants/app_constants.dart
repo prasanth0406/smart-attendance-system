@@ -31,13 +31,13 @@ class AppConstants {
   static const int qrRotationIntervalSeconds = 10;
 
   /// Minimum BLE RSSI (dBm) accepted for student proximity verification.
-  static const int bleMinRssiDbm = -85;
+  static const int bleMinRssiDbm = -92;
 
   /// Timeout for initial student BLE proximity search.
   static const Duration bleScanTimeout = Duration(seconds: 15);
 
   /// Timeout for fresh quick BLE re-check right after QR scan / code submit.
-  static const Duration bleQuickVerifyTimeout = Duration(seconds: 5);
+  static const Duration bleQuickVerifyTimeout = Duration(seconds: 8);
 
   /// Cosine similarity threshold for face embedding match (0.60 default).
   static const double faceMatchCosineThreshold = 0.60;

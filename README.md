@@ -6,6 +6,7 @@ A complete Flutter + Supabase mobile and web attendance management application w
 
   - **Authentication & Role Guards (`go_router` + Supabase Auth)**
     - Role-specific Sign In (Teacher / Student) with strict server-side role checks and role-mismatch detection
+    - **Automatic Session Timeout (`AppConfig.sessionTimeout`)**: Fixed 5-minute (`Duration(minutes: 5)`, 300 seconds) absolute session timeout starting only after a real session is created (after Teacher password + OTP verification, or Student password login). Persists the deadline epoch ms via `SessionTimeoutService` (`SharedPreferences`) with a 1-second ticker + `WidgetsBindingObserver` resume check and startup expiration enforcement. Displays an `mm:ss` countdown chip overlay (turning warning red in the last 15 seconds), cleanly stops active BLE/camera/scanner/QR/Realtime resources and closes open dialogs before signing out and routing to `/login` with `"Session expired. Please sign in again."`.
     - **Teacher Email OTP Sign-In** (`login_otps`, `login_password_attempts`, `login-start`, `login-verify`, `login-resend` via Brevo): Teachers enter email + password, verify a salted-SHA256 6-digit OTP emailed for 5 minutes (5-attempt max, 60s resend cooldown, 5 OTPs/hour limit, 15-min lockout on 5 wrong passwords), and persist session cleanly without re-prompting on app restart.
     - **Student Direct Sign-In**: Students sign in with email + password only (`requires_otp: false`), with zero OTP step.
     - Sign Up with automatic profile creation (`profiles` table via `auth.users` trigger) and password reset via email
@@ -29,7 +30,7 @@ A complete Flutter + Supabase mobile and web attendance management application w
 ### Student Face Registration & Attendance Flow
 1. **Student Create Account (`face-enroll`)**:
    - Student fills out Create Account (name, email, roll number, password, confirm password) -> taps **Create Student Account** -> account & session are created -> immediately opens the **Face Registration** screen.
-   - Displays consent first (embeddings stored strictly as numbers, never photos, used only to verify attendance, deletable anytime in Profile).
+   - Displays consent first (numeric embeddings, not photos, used only to verify attendance; contact your institution's administrator to request deletion).
    - Captures **3 pose embeddings** with a **"Step 1 of 3"** progress indicator: `(1)` look straight (`front`), `(2)` turn head slightly left (`left`), `(3)` turn head slightly right (`right`), requiring exactly one centered, well-lit face per step.
    - `face-enroll` validates student JWT (rejects teachers with `403`), checks 128-d vector size and all 3 poses, verifies mean pairwise cosine consistency (`>= 0.65`), and stores 3 rows in `face_embeddings` (`vector(128)`).
    - If the student cancels or closes the app mid-registration, their next password login routes them to **"Complete your registration"** before Student Home, and **Mark Attendance** is blocked until done.
@@ -41,8 +42,6 @@ A complete Flutter + Supabase mobile and web attendance management application w
 3. **Attendance Check (`mark_attendance`)**:
    - Student proceeds to **BLE proximity check -> rotating QR scanner / 6-digit code**.
    - `mark_attendance` validates the rotating token/BLE proof AND requires an unused, unexpired `face_verifications` row for `auth.uid()` (marking `used = true` on success, or raising `face_required`).
-4. **Privacy Deletion (`face-delete`)**:
-   - Student Profile displays a small student-only **Delete my face data** button (no Re-enroll option). Deleting removes all stored `face_embeddings` and active `face_verifications`; at the next login (or Mark Attendance attempt), the student is routed to **"Complete your registration"** again.
 
 ### Supabase Tables & Edge Functions
 - **Tables** (all with RLS enabled and zero client read/write policies):
@@ -55,7 +54,7 @@ A complete Flutter + Supabase mobile and web attendance management application w
   - `20261206000002_teacher_login_otps.sql`: creates `login_otps` (salted SHA-256 OTP hashes, 5-min TTL, 5 max attempts, single-use) and `login_password_attempts` (15-min lockout after 5 bad passwords), both with RLS enabled and zero client policies.
 - **Edge Functions** (`supabase/functions/`):
   - **Teacher OTP**: `login-start`, `login-verify`, `login-resend` (via Brevo).
-  - **Student Face**: `face-enroll` (student-only JWT, 3 distinct pose samples), `face-verify` (student-only JWT, single averaged embedding, `face_not_registered` when missing, 5-attempt/15-min lockout + 5-min verification record), `face-delete` (JWT delete).
+  - **Student Face**: `face-enroll` (student-only JWT, 3 distinct pose samples), `face-verify` (student-only JWT, single averaged embedding, `face_not_registered` when missing, 5-attempt/15-min lockout + 5-min verification record).
 
 ### Testing Face Registration & Attendance on a Real Phone
 1. Run `flutter run` on an Android (API 23+, arm64) or iOS (15+) phone.
@@ -63,7 +62,6 @@ A complete Flutter + Supabase mobile and web attendance management application w
 3. Sign up as a new **Student** -> tap **Create Student Account** -> accept face consent -> complete `Step 1 of 3` (straight), `Step 2 of 3` (slight left), `Step 3 of 3` (slight right) -> confirm routing to **Student Home**.
 4. Test incomplete registration: create another student, tap **Cancel** on consent (or force-close mid-capture), sign back in with password -> confirm routing to **"Complete your registration"** before Student Home.
 5. On Student Home, tap **Scan QR / Enter Code** -> blink once -> wait for verification -> pass BLE check & scan QR to mark attendance.
-6. Open **Profile -> Delete my face data**, log out, and log back in -> confirm routing to **"Complete your registration"**.
 - **Dynamic 10-Second Rotating QR & Fallback Code**
   - Server-side HMAC-SHA256 secrets stored in `session_secrets` (zero direct RLS table access)
   - QR rotates every 10 seconds (`{"s": session_id, "t": token}`) aligned to the server's 10-second slot boundary with early prefetch and a 10-second grace window (`slot` and `slot - 1`) for network lag
@@ -71,7 +69,7 @@ A complete Flutter + Supabase mobile and web attendance management application w
 - **Bluetooth Low Energy (BLE) Proximity Verification**
   - Teacher phone advertises a per-session `ble_uuid` as a BLE peripheral (`flutter_ble_peripheral`) with `wakelock_plus` keeping the screen awake while advertising
   - Toggleable **"Require Bluetooth proximity"** switch (default ON) when starting a session, with hardware support detection
-  - Student phone scans via `flutter_blue_plus` for the session's `ble_uuid` with `RSSI >= -85 dBm` before unlocking the QR scanner and manual code entry, and performs a fresh quick BLE scan right before calling `mark_attendance`
+  - Student phone scans via `flutter_blue_plus` for the session's `ble_uuid` with `RSSI >= -92 dBm` before unlocking the QR scanner and manual code entry, and performs a fresh quick BLE scan right before calling `mark_attendance`
 - **Teacher Portal**
   - **Dashboard**: Total classes, total students, today's sessions, live active sessions, and quick Start Attendance launch
   - **Classes**: Create classes with auto-generated unique 6-character join codes, copy codes, view enrolled students, and delete classes
@@ -88,7 +86,7 @@ A complete Flutter + Supabase mobile and web attendance management application w
 What **BLE proximity + rotating QR** guarantees and what it does **not**:
 - **What it mitigates**:
   - Screenshot / photo forwarding: QR tokens and 6-digit codes expire after 10–20 seconds (`slot` + 1-slot grace).
-  - Casual remote sharing: Students must be physically within Bluetooth range (`RSSI >= -85 dBm`) of the teacher's device before the scanner unlocks and right before submitting attendance, AND must be enrolled in the class.
+  - Casual remote sharing: Students must be physically within Bluetooth range (`RSSI >= -92 dBm`) of the teacher's device before the scanner unlocks and right before submitting attendance, AND must be enrolled in the class.
 - **What BLE proof cannot cryptographically guarantee**:
   - Client-side BLE proximity detection runs on the student's phone (`flutter_blue_plus`). A determined attacker with a rooted/jailbroken device or modified client could forge `p_ble_proof` or relay BLE packets over a network bridge because standard BLE advertising cannot perform per-student asymmetric challenge-response without GATT connections.
   - Together, **server-side HMAC rotating QR + BLE proximity check + class enrollment + duplicate prevention** raise the bar substantially against casual proxy attendance.

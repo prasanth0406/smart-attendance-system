@@ -6,6 +6,7 @@ import '../../core/utils/app_utils.dart';
 import '../../providers/auth_provider.dart';
 import '../../services/face_auth_service.dart';
 import '../../services/face_embedding_service.dart';
+import '../../services/session_timeout_service.dart';
 import '../../widgets/face_camera_capture.dart';
 
 /// Student-only 3-step face registration screen shown right after student
@@ -29,7 +30,11 @@ class _FaceEnrollScreenState extends State<FaceEnrollScreen> {
     });
 
     final auth = context.read<AuthProvider>();
-    final ok = await auth.enrollStudentFaceSamples(samples);
+    final timeout = context.read<SessionTimeoutService>();
+    final enrollFuture = auth.enrollStudentFaceSamples(samples);
+    timeout.setDeferredOperation(enrollFuture);
+    final ok = await enrollFuture;
+    timeout.setDeferredOperation(null);
     if (!mounted) return;
 
     setState(() => _submitting = false);
@@ -179,9 +184,7 @@ class _FaceEnrollScreenState extends State<FaceEnrollScreen> {
                               ),
                               const SizedBox(height: 12),
                               const Text(
-                                '• Face data is converted on-device and stored strictly as numeric embeddings — never as photos.\n'
-                                '• Your embeddings are used only to verify your attendance.\n'
-                                '• You can permanently delete your face data anytime from your Profile.',
+                                "Your face is stored as numeric embeddings, not photos, and is used only to verify your attendance. To request deletion of this data, contact your institution's administrator.",
                                 style: TextStyle(fontSize: 13.5, height: 1.5),
                               ),
                               const SizedBox(height: 20),

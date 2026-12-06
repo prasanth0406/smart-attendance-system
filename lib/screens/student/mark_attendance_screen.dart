@@ -12,6 +12,7 @@ import '../../providers/student_provider.dart';
 import '../../services/ble_service.dart';
 import '../../services/face_auth_service.dart';
 import '../../services/face_embedding_service.dart';
+import '../../services/session_timeout_service.dart';
 import '../../widgets/empty_state.dart';
 import '../../widgets/face_camera_capture.dart';
 import '../../widgets/status_badge.dart';
@@ -58,6 +59,7 @@ class _MarkAttendanceScreenState extends State<MarkAttendanceScreen>
   _FaceGateStatus _faceGate = _FaceGateStatus.checking;
   bool _faceSubmitting = false;
   String? _faceError;
+  SessionTimeoutService? _sessionTimeout;
 
   bool get _supportsScanner =>
       kIsWeb ||
@@ -67,6 +69,8 @@ class _MarkAttendanceScreenState extends State<MarkAttendanceScreen>
   @override
   void initState() {
     super.initState();
+    _sessionTimeout = context.read<SessionTimeoutService>();
+    _sessionTimeout?.registerCleanup(_cleanupActiveHardware);
     _pulseCtrl = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1100),
@@ -154,8 +158,16 @@ class _MarkAttendanceScreenState extends State<MarkAttendanceScreen>
     }
   }
 
+  Future<void> _cleanupActiveHardware() async {
+    try {
+      await _scannerCtrl?.stop();
+    } catch (_) {}
+    await _bleService.dispose();
+  }
+
   @override
   void dispose() {
+    _sessionTimeout?.unregisterCleanup(_cleanupActiveHardware);
     _pulseCtrl.dispose();
     _codeCtrl.dispose();
     _scannerCtrl?.dispose();

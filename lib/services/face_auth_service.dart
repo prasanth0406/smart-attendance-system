@@ -4,7 +4,7 @@ import '../core/constants/app_constants.dart';
 import '../core/utils/app_utils.dart';
 import '../services/face_embedding_service.dart';
 
-/// Thrown by `face-enroll`, `face-verify`, or `face-delete` with server error code.
+/// Thrown by `face-enroll` or `face-verify` with server error code.
 class FaceAuthException implements Exception {
   const FaceAuthException({
     required this.message,
@@ -38,7 +38,7 @@ class FaceSamplePayload {
 }
 
 /// Communicates with Supabase Student Face Attendance RPCs and Edge Functions
-/// (`face-enroll`, `face-verify`, `face-delete`).
+/// (`face-enroll`, `face-verify`).
 class FaceAuthService {
   FaceAuthService({SupabaseClient? client})
       : _client = client ?? Supabase.instance.client;
@@ -74,14 +74,6 @@ class FaceAuthService {
       body: {'embedding': embedding},
       fallbackError:
           'Face not recognized. Improve lighting, blink once, and retry.',
-    );
-  }
-
-  /// Permanently deletes the signed-in student's face embeddings & active verifications.
-  Future<void> deleteFaceEnrollment() async {
-    await _invokePost(
-      'face-delete',
-      fallbackError: 'Could not delete your face data.',
     );
   }
 

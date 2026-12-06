@@ -6,10 +6,12 @@ import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show DeviceOrientation;
 import 'package:permission_handler/permission_handler.dart';
+import 'package:provider/provider.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../services/face_auth_service.dart';
 import '../../services/face_embedding_service.dart';
+import '../../services/session_timeout_service.dart';
 
 /// Live front-camera capture widget that enforces active liveness challenges,
 /// framing/lighting quality checks, 10-second no-face recovery tips, and
@@ -71,6 +73,7 @@ class FaceCameraCaptureState extends State<FaceCameraCapture> {
   DateTime _lastCaptureAt = DateTime.fromMillisecondsSinceEpoch(0);
   DateTime? _noFaceSince;
   DateTime? _blinkWaitingSince;
+  SessionTimeoutService? _sessionTimeout;
 
   static const Duration _noFaceTimeout = Duration(seconds: 10);
   static const Duration _blinkTimeout = Duration(seconds: 10);
@@ -78,6 +81,10 @@ class FaceCameraCaptureState extends State<FaceCameraCapture> {
   @override
   void initState() {
     super.initState();
+    try {
+      _sessionTimeout = context.read<SessionTimeoutService>();
+      _sessionTimeout?.registerCleanup(_disposeCameraAndModels);
+    } catch (_) {}
     _initCameraAndModels();
   }
 
@@ -363,18 +370,19 @@ class FaceCameraCaptureState extends State<FaceCameraCapture> {
     }
   }
 
-  @override
-  void dispose() {
+  Future<void> _disposeCameraAndModels() async {
     _disposed = true;
     final ctrl = _controller;
     _controller = null;
-    unawaited(
-      () async {
-        await _stopStreamSafely(ctrl);
-        await ctrl?.dispose();
-        await _faceService.dispose();
-      }(),
-    );
+    await _stopStreamSafely(ctrl);
+    await ctrl?.dispose();
+    await _faceService.dispose();
+  }
+
+  @override
+  void dispose() {
+    _sessionTimeout?.unregisterCleanup(_disposeCameraAndModels);
+    unawaited(_disposeCameraAndModels());
     super.dispose();
   }
 

@@ -10,9 +10,11 @@ import 'package:smart_attendance_system/core/utils/app_utils.dart';
 import 'package:smart_attendance_system/models/attendance_record.dart';
 import 'package:smart_attendance_system/models/report_models.dart';
 import 'package:smart_attendance_system/models/user_profile.dart';
+import 'package:smart_attendance_system/core/constants/app_config.dart';
 import 'package:smart_attendance_system/screens/auth/otp_verify_screen.dart';
 import 'package:smart_attendance_system/services/face_auth_service.dart';
 import 'package:smart_attendance_system/services/face_embedding_service.dart';
+import 'package:smart_attendance_system/services/session_timeout_service.dart';
 import 'package:smart_attendance_system/widgets/status_badge.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -407,6 +409,148 @@ void main() {
       expect(upright, isNotNull);
       expect(upright!.width, 4);
       expect(upright.height, 6);
+    });
+  });
+
+  group('SessionTimeoutService', () {
+    test('tracks fixed deadline with fake clock (not expired, warning, expired)',
+        () async {
+      var now = DateTime.utc(2026, 12, 6, 10, 0, 0);
+      final store = InMemorySessionDeadlineStore();
+      var timedOutCount = 0;
+
+      final service = SessionTimeoutService(
+        clock: () => now,
+        timeout: AppConfig.sessionTimeout,
+        store: store,
+        observeLifecycle: false,
+        onTimeout: () async {
+          timedOutCount++;
+        },
+      );
+
+      expect(AppConfig.sessionTimeout, const Duration(minutes: 5));
+      await service.startSession();
+      expect(service.isRunning, isTrue);
+      expect(service.remaining, const Duration(minutes: 5));
+      expect(service.isWarning, isFalse);
+      expect(
+        await store.readDeadlineMs(),
+        now.add(const Duration(minutes: 5)).millisecondsSinceEpoch,
+      );
+
+      // Advance 4m 30s (270s) -> 30s left (not expired, not warning yet)
+      now = now.add(const Duration(seconds: 270));
+      expect(await service.checkNow(), isFalse);
+      expect(service.remaining, const Duration(seconds: 30));
+      expect(service.isWarning, isFalse);
+      expect(timedOutCount, 0);
+
+      // Advance to 10s remaining -> warning threshold (<= 15s)
+      now = now.add(const Duration(seconds: 20));
+      expect(await service.checkNow(), isFalse);
+      expect(service.remaining, const Duration(seconds: 10));
+      expect(service.isWarning, isTrue);
+      expect(timedOutCount, 0);
+
+      // Advance past deadline (300s total) -> expires immediately
+      now = now.add(const Duration(seconds: 10));
+      expect(await service.checkNow(), isTrue);
+      expect(timedOutCount, 1);
+      expect(service.isRunning, isFalse);
+      expect(await store.readDeadlineMs(), isNull);
+
+      service.dispose();
+    });
+
+    test('expires immediately on app resume after background past deadline',
+        () async {
+      var now = DateTime.utc(2026, 12, 6, 10, 0, 0);
+      final store = InMemorySessionDeadlineStore();
+      var timedOutCount = 0;
+
+      final service = SessionTimeoutService(
+        clock: () => now,
+        timeout: const Duration(minutes: 5),
+        store: store,
+        observeLifecycle: false,
+        onTimeout: () async {
+          timedOutCount++;
+        },
+      );
+
+      await service.startSession();
+      // Simulate app backgrounded for 6 minutes (past 5-minute / 300s deadline)
+      now = now.add(const Duration(minutes: 6));
+      service.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await Future<void>.delayed(Duration.zero);
+
+      expect(timedOutCount, 1);
+      expect(service.isRunning, isFalse);
+      expect(await store.readDeadlineMs(), isNull);
+
+      service.dispose();
+    });
+
+    test('handles restart with missing, valid, and expired stored deadlines',
+        () async {
+      var now = DateTime.utc(2026, 12, 6, 10, 0, 0);
+      final store = InMemorySessionDeadlineStore();
+
+      // Restart with no deadline stored -> missingDeadline
+      final noDeadlineService = SessionTimeoutService(
+        clock: () => now,
+        timeout: const Duration(minutes: 5),
+        store: store,
+        observeLifecycle: false,
+      );
+      expect(
+        await noDeadlineService.restoreSession(),
+        SessionRestoreStatus.missingDeadline,
+      );
+      noDeadlineService.dispose();
+
+      // Start session and save deadline
+      final initialService = SessionTimeoutService(
+        clock: () => now,
+        timeout: const Duration(minutes: 5),
+        store: store,
+        observeLifecycle: false,
+      );
+      await initialService.startSession();
+      initialService.dispose();
+
+      // Restart 2m later -> resumes with 3m (180s) remaining
+      now = now.add(const Duration(minutes: 2));
+      final resumedService = SessionTimeoutService(
+        clock: () => now,
+        timeout: const Duration(minutes: 5),
+        store: store,
+        observeLifecycle: false,
+      );
+      expect(
+        await resumedService.restoreSession(),
+        SessionRestoreStatus.resumed,
+      );
+      expect(resumedService.isRunning, isTrue);
+      expect(resumedService.remaining, const Duration(minutes: 3));
+      resumedService.dispose();
+
+      // Restart 5m later (past 5-minute / 300s deadline) -> expired and store cleared
+      now = now.add(const Duration(minutes: 5));
+      final expiredService = SessionTimeoutService(
+        clock: () => now,
+        timeout: const Duration(minutes: 5),
+        store: store,
+        observeLifecycle: false,
+      );
+      expect(
+        await expiredService.restoreSession(),
+        SessionRestoreStatus.expired,
+      );
+      expect(expiredService.isRunning, isFalse);
+      expect(await store.readDeadlineMs(), isNull);
+      expiredService.dispose();
     });
   });
 }

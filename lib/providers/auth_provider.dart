@@ -7,6 +7,7 @@ import '../core/utils/app_utils.dart';
 import '../models/user_profile.dart';
 import '../services/auth_service.dart';
 import '../services/face_auth_service.dart';
+import '../services/session_timeout_service.dart';
 
 enum AuthStatus {
   initial,
@@ -15,16 +16,18 @@ enum AuthStatus {
 }
 
 /// Manages authentication state, role verification, student-only face
-/// enrollment/deletion helpers, profile data, and theme mode.
+/// enrollment helpers, profile data, and theme mode.
 class AuthProvider extends ChangeNotifier {
   AuthProvider({
     AuthService? authService,
     FaceAuthService? faceAuthService,
+    this.sessionTimeout,
   })  : _authService = authService ?? AuthService(),
         _faceAuthService = faceAuthService ?? FaceAuthService();
 
   final AuthService _authService;
   final FaceAuthService _faceAuthService;
+  final SessionTimeoutService? sessionTimeout;
   StreamSubscription<AuthState>? _authSub;
 
   AuthStatus _status = AuthStatus.initial;
@@ -37,6 +40,7 @@ class AuthProvider extends ChangeNotifier {
   bool _hasFaceEnrolled = false;
   bool _needsFaceRegistration = false;
   bool _faceRegistrationFromSignUp = false;
+  bool _pendingSessionExpiredNotice = false;
   OtpChallengeResult? _pendingOtpChallenge;
   String? _pendingOtpCode;
 
@@ -55,6 +59,13 @@ class AuthProvider extends ChangeNotifier {
   bool get needsFaceRegistration =>
       _profile?.role == UserRole.student && _needsFaceRegistration;
   bool get faceRegistrationFromSignUp => _faceRegistrationFromSignUp;
+
+  /// Returns whether a cold-start session expired and clears the flag.
+  bool consumeSessionExpiredNotice() {
+    final pending = _pendingSessionExpiredNotice;
+    _pendingSessionExpiredNotice = false;
+    return pending;
+  }
 
   void toggleThemeMode() {
     if (_themeMode == ThemeMode.dark) {
@@ -125,6 +136,7 @@ class AuthProvider extends ChangeNotifier {
         _hasFaceEnrolled = false;
         _needsFaceRegistration = false;
         _faceRegistrationFromSignUp = false;
+        unawaited(sessionTimeout?.cancel());
         notifyListeners();
       } else if (event == AuthChangeEvent.signedIn ||
           event == AuthChangeEvent.tokenRefreshed) {
@@ -140,6 +152,7 @@ class AuthProvider extends ChangeNotifier {
     final session = _authService.currentSession;
     final user = _authService.currentUser;
     if (session == null || user == null) {
+      await sessionTimeout?.cancel();
       _profile = null;
       _status = AuthStatus.unauthenticated;
       _hasFaceEnrolled = false;
@@ -147,6 +160,29 @@ class AuthProvider extends ChangeNotifier {
       _faceRegistrationFromSignUp = false;
       notifyListeners();
       return;
+    }
+
+    if (sessionTimeout != null) {
+      final restoreStatus = await sessionTimeout!.restoreSession();
+      if (restoreStatus != SessionRestoreStatus.resumed) {
+        _suppressAuthEvents = true;
+        try {
+          await _authService.signOut();
+        } catch (_) {
+          // Ignore sign-out errors while clearing an expired local session.
+        } finally {
+          _suppressAuthEvents = false;
+        }
+        _profile = null;
+        _status = AuthStatus.unauthenticated;
+        _hasFaceEnrolled = false;
+        _needsFaceRegistration = false;
+        _faceRegistrationFromSignUp = false;
+        _pendingSessionExpiredNotice =
+            restoreStatus == SessionRestoreStatus.expired;
+        notifyListeners();
+        return;
+      }
     }
 
     await _loadProfileForUser(user.id);
@@ -214,6 +250,7 @@ class AuthProvider extends ChangeNotifier {
         _needsFaceRegistration =
             result.profile!.role == UserRole.student && !_hasFaceEnrolled;
         _faceRegistrationFromSignUp = false;
+        await sessionTimeout?.startSession();
       }
       return true;
     } on RoleMismatchException catch (e) {
@@ -259,6 +296,7 @@ class AuthProvider extends ChangeNotifier {
       _profile = profile;
       _status = AuthStatus.authenticated;
       await _refreshFaceEnrollmentStatus(profile);
+      await sessionTimeout?.startSession();
       return true;
     } on RoleMismatchException catch (e) {
       _pendingOtpChallenge = null;
@@ -373,27 +411,6 @@ class AuthProvider extends ChangeNotifier {
     }
   }
 
-  /// Deletes all enrolled face data for the currently signed-in student.
-  Future<bool> deleteFaceData() async {
-    final current = _profile;
-    if (current == null || current.role != UserRole.student) return false;
-
-    _isLoading = true;
-    _errorMessage = null;
-    notifyListeners();
-    try {
-      await _faceAuthService.deleteFaceEnrollment();
-      _hasFaceEnrolled = false;
-      return true;
-    } catch (e) {
-      _errorMessage = AppUtils.extractErrorMessage(e);
-      return false;
-    } finally {
-      _isLoading = false;
-      notifyListeners();
-    }
-  }
-
   /// Creates a new Teacher or Student account.
   Future<SignUpResult?> signUp({
     required String fullName,
@@ -426,6 +443,7 @@ class AuthProvider extends ChangeNotifier {
             result.profile!.role == UserRole.student && !_hasFaceEnrolled;
         _faceRegistrationFromSignUp =
             result.profile!.role == UserRole.student && _needsFaceRegistration;
+        await sessionTimeout?.startSession();
       } else {
         _profile = null;
         _status = AuthStatus.unauthenticated;
@@ -494,7 +512,10 @@ class AuthProvider extends ChangeNotifier {
     _isLoading = true;
     notifyListeners();
     try {
+      await sessionTimeout?.cancel();
       await _authService.signOut();
+    } catch (_) {
+      // Clear local session state even if network sign-out fails.
     } finally {
       _profile = null;
       _status = AuthStatus.unauthenticated;

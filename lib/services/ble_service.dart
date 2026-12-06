@@ -161,55 +161,31 @@ class BleService {
       timeout: 0,
     );
 
+    // Broadcast a compact primary ADV_NONCONN_IND packet containing only the
+    // 128-bit service UUID (avoiding SCAN_RSP dependencies that some Android
+    // chipsets drop when connectable is false).
     final androidSettings = Platform.isAndroid
-        ? AndroidAdvertiseSettings(
+        ? const AndroidAdvertiseSettings(
             advertiseSettings: highFreqSettings,
-            advertiseResponseData: rotatingServiceData != null
-                ? AndroidAdvertiseData(
-                    serviceDataUuid: bleUuid,
-                    serviceData: rotatingServiceData,
-                  )
-                : null,
           )
         : null;
 
-    try {
-      final result = await _peripheral.start(
-        advertiseData: coreData,
-        androidSettings: androidSettings,
+    final result = await _peripheral.start(
+      advertiseData: coreData,
+      androidSettings: androidSettings,
+    );
+    if (result == PeripheralBluetoothState.turnedOff) {
+      throw const BleProximityException(
+        'Bluetooth is turned off. Please turn it on and try again.',
+        isBluetoothOff: true,
       );
-      if (result == PeripheralBluetoothState.turnedOff) {
-        throw const BleProximityException(
-          'Bluetooth is turned off. Please turn it on and try again.',
-          isBluetoothOff: true,
-        );
-      }
-      if (result == PeripheralBluetoothState.denied) {
-        throw const BleProximityException(
-          'Bluetooth permission denied.',
-        );
-      }
-      _isAdvertising = true;
-    } on BleProximityException {
-      rethrow;
-    } catch (_) {
-      // Fallback without scan-response service data if the chipset rejects it.
-      final fallback = await _peripheral.start(
-        advertiseData: coreData,
-        androidSettings: Platform.isAndroid
-            ? const AndroidAdvertiseSettings(
-                advertiseSettings: highFreqSettings,
-              )
-            : null,
-      );
-      if (fallback == PeripheralBluetoothState.turnedOff) {
-        throw const BleProximityException(
-          'Bluetooth is turned off. Please turn it on and try again.',
-          isBluetoothOff: true,
-        );
-      }
-      _isAdvertising = true;
     }
+    if (result == PeripheralBluetoothState.denied) {
+      throw const BleProximityException(
+        'Bluetooth permission denied.',
+      );
+    }
+    _isAdvertising = true;
   }
 
   /// Stops BLE advertising safely.
@@ -265,6 +241,17 @@ class BleService {
               'Bluetooth & Location permissions are needed to detect your teacher nearby.',
         );
       }
+
+      if (!scanOk) {
+        final locService = await Permission.locationWhenInUse.serviceStatus;
+        if (!locService.isEnabled) {
+          return const BleReadinessResult(
+            state: BleCheckState.permissionDenied,
+            message:
+                'Location services are turned off. Turn on Location (GPS) so Bluetooth can detect your teacher nearby.',
+          );
+        }
+      }
     } else if (Platform.isIOS) {
       final btStatus = await Permission.bluetooth.request();
       if (btStatus.isDenied || btStatus.isPermanentlyDenied) {
@@ -302,8 +289,8 @@ class BleService {
   }
 
   /// Scans for the teacher's advertisement matching [bleUuid] with RSSI >= [minRssi].
-  /// Uses a filtered hardware scan first, then falls back to an unfiltered low-latency
-  /// scan if needed (for Android chipsets where hardware UUID filters miss packets).
+  /// Uses a single unfiltered legacy low-latency scan on Android to avoid hardware
+  /// 128-bit ScanFilter drops, and service-UUID filtering on iOS.
   Future<BleProximityResult> scanForTeacher({
     required String bleUuid,
     Duration timeout = AppConstants.bleScanTimeout,
@@ -323,116 +310,105 @@ class BleService {
     final normalizedTarget = bleUuid.trim().toLowerCase();
     final targetGuid = Guid(bleUuid);
 
-    final firstStageMs = (timeout.inMilliseconds * 0.55).round();
-    final firstStageTimeout = Duration(milliseconds: firstStageMs);
-    final secondStageTimeout = timeout - firstStageTimeout;
+    int? strongestBelowThresholdRssi;
 
-    int? weakestSeenRssi;
+    final completer = Completer<BleProximityResult?>();
+    final sub = FlutterBluePlus.onScanResults.listen(
+      (results) {
+        if (completer.isCompleted) return;
+        for (final result in results) {
+          final matchesUuid = result.advertisementData.serviceUuids
+                  .any((g) => g.str128.toLowerCase() == normalizedTarget) ||
+              result.advertisementData.serviceData.keys
+                  .any((g) => g.str128.toLowerCase() == normalizedTarget);
 
-    Future<BleProximityResult?> runScanPass({
-      required List<Guid> withServices,
-      required Duration passTimeout,
-    }) async {
-      final completer = Completer<BleProximityResult?>();
-      final sub = FlutterBluePlus.scanResults.listen(
-        (results) {
-          if (completer.isCompleted) return;
-          for (final result in results) {
-            final matchesUuid = result.advertisementData.serviceUuids
-                    .any((g) => g.str128.toLowerCase() == normalizedTarget) ||
-                result.advertisementData.serviceData.keys
-                    .any((g) => g.str128.toLowerCase() == normalizedTarget);
+          if (!matchesUuid) continue;
 
-            if (!matchesUuid) continue;
-
-            if (result.rssi < minRssi) {
-              if (weakestSeenRssi == null || result.rssi > weakestSeenRssi!) {
-                weakestSeenRssi = result.rssi;
-              }
-              continue;
+          if (result.rssi < minRssi) {
+            if (strongestBelowThresholdRssi == null ||
+                result.rssi > strongestBelowThresholdRssi!) {
+              strongestBelowThresholdRssi = result.rssi;
             }
+            continue;
+          }
 
-            String? serviceDataHex;
-            for (final entry in result.advertisementData.serviceData.entries) {
-              if (entry.key.str128.toLowerCase() == normalizedTarget &&
-                  entry.value.isNotEmpty) {
-                serviceDataHex = entry.value
-                    .map((b) => b.toRadixString(16).padLeft(2, '0'))
-                    .join();
-                break;
-              }
+          String? serviceDataHex;
+          for (final entry in result.advertisementData.serviceData.entries) {
+            if (entry.key.str128.toLowerCase() == normalizedTarget &&
+                entry.value.isNotEmpty) {
+              serviceDataHex = entry.value
+                  .map((b) => b.toRadixString(16).padLeft(2, '0'))
+                  .join();
+              break;
             }
-
-            final slot = AppUtils.computeTimeSlot(
-              DateTime.now().toUtc(),
-              clockOffset: clockOffset,
-            );
-            final proof = AppUtils.buildBleProof(
-              bleUuid: bleUuid,
-              slot: slot,
-              serviceDataHex: serviceDataHex,
-            );
-
-            completer.complete(
-              BleProximityResult(
-                rssi: result.rssi,
-                bleProof: proof,
-                deviceName: result.advertisementData.advName.isNotEmpty
-                    ? result.advertisementData.advName
-                    : result.device.platformName,
-              ),
-            );
-            return;
           }
-        },
-        onError: (Object err) {
-          if (!completer.isCompleted) {
-            completer.completeError(
-              BleProximityException(AppUtils.extractErrorMessage(err)),
-            );
-          }
-        },
-      );
 
-      try {
-        await FlutterBluePlus.startScan(
-          withServices: withServices,
-          timeout: passTimeout,
-          continuousUpdates: true,
-          androidScanMode: AndroidScanMode.lowLatency,
-        );
+          final slot = AppUtils.computeTimeSlot(
+            DateTime.now().toUtc(),
+            clockOffset: clockOffset,
+          );
+          final proof = AppUtils.buildBleProof(
+            bleUuid: bleUuid,
+            slot: slot,
+            serviceDataHex: serviceDataHex,
+          );
 
-        return await completer.future.timeout(
-          passTimeout,
-          onTimeout: () => null,
-        );
-      } finally {
-        await sub.cancel();
-        await stopScan();
-      }
-    }
-
-    // Pass 1: Filtered scan by session bleUuid
-    final pass1 = await runScanPass(
-      withServices: [targetGuid],
-      passTimeout: firstStageTimeout,
+          completer.complete(
+            BleProximityResult(
+              rssi: result.rssi,
+              bleProof: proof,
+              deviceName: result.advertisementData.advName.isNotEmpty
+                  ? result.advertisementData.advName
+                  : result.device.platformName,
+            ),
+          );
+          return;
+        }
+      },
+      onError: (Object err) {
+        if (!completer.isCompleted) {
+          completer.completeError(
+            BleProximityException(AppUtils.extractErrorMessage(err)),
+          );
+        }
+      },
     );
-    if (pass1 != null) return pass1;
 
-    // Pass 2: Unfiltered low-latency scan (handles Android chipsets whose HW filter drops packets)
-    if (secondStageTimeout.inMilliseconds > 500) {
-      final pass2 = await runScanPass(
-        withServices: const [],
-        passTimeout: secondStageTimeout,
+    BleProximityResult? found;
+    try {
+      await FlutterBluePlus.startScan(
+        withServices: Platform.isIOS ? [targetGuid] : const [],
+        timeout: timeout,
+        continuousUpdates: true,
+        androidLegacy: true,
+        androidScanMode: AndroidScanMode.lowLatency,
       );
-      if (pass2 != null) return pass2;
+
+      found = await completer.future.timeout(
+        timeout,
+        onTimeout: () => null,
+      );
+    } finally {
+      await sub.cancel();
+      await stopScan();
     }
 
-    if (weakestSeenRssi != null) {
+    if (found != null) return found;
+
+    if (strongestBelowThresholdRssi != null) {
       throw BleProximityException(
-        'Teacher Bluetooth signal too weak ($weakestSeenRssi dBm). '
+        'Teacher Bluetooth signal too weak ($strongestBelowThresholdRssi dBm). '
         'Move closer to your teacher (needs >= $minRssi dBm) and retry.',
       );
+    }
+
+    if (Platform.isAndroid) {
+      final locService = await Permission.locationWhenInUse.serviceStatus;
+      if (!locService.isEnabled) {
+        throw const BleProximityException(
+          "Could not detect your teacher's Bluetooth. Location (GPS) is turned off — please turn on Location & Bluetooth and move closer to your teacher.",
+        );
+      }
     }
 
     throw const BleProximityException(

@@ -1,3 +1,4 @@
+import 'package:flutter/widgets.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../models/attendance_session.dart';
@@ -17,8 +18,12 @@ import '../../screens/teacher/start_attendance_screen.dart';
 import '../../screens/teacher/teacher_shell_screen.dart';
 
 /// Builds the application router with role-based route guards.
-GoRouter createAppRouter(AuthProvider authProvider) {
+GoRouter createAppRouter(
+  AuthProvider authProvider, {
+  GlobalKey<NavigatorState>? navigatorKey,
+}) {
   return GoRouter(
+    navigatorKey: navigatorKey,
     initialLocation: '/splash',
     refreshListenable: authProvider,
     redirect: (context, state) {

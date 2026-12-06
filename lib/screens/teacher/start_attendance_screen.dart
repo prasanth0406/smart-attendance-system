@@ -19,6 +19,7 @@ import '../../models/user_profile.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/teacher_provider.dart';
 import '../../services/ble_service.dart';
+import '../../services/session_timeout_service.dart';
 import '../../widgets/empty_state.dart';
 import '../../widgets/status_badge.dart';
 
@@ -61,12 +62,15 @@ class _StartAttendanceScreenState extends State<StartAttendanceScreen> {
   Timer? _tokenRefreshTimer;
   Map<String, UserProfile> _enrolledStudents = {};
   bool _isFetchingToken = false;
+  SessionTimeoutService? _sessionTimeout;
 
   bool get _isIos => !kIsWeb && Platform.isIOS;
 
   @override
   void initState() {
     super.initState();
+    _sessionTimeout = context.read<SessionTimeoutService>();
+    _sessionTimeout?.registerCleanup(_stopAllTimersAndBle);
     _session = widget.activeSession;
     _tokenData = widget.activeSession?.initialTokenData;
     _selectedClassId = widget.initialClassId ?? _session?.classId;
@@ -95,6 +99,7 @@ class _StartAttendanceScreenState extends State<StartAttendanceScreen> {
 
   @override
   void dispose() {
+    _sessionTimeout?.unregisterCleanup(_stopAllTimersAndBle);
     _stopAllTimersAndBle();
     super.dispose();
   }
