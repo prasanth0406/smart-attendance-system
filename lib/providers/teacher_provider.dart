@@ -1,6 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../core/utils/app_utils.dart';
+import '../models/attendance_analytics_models.dart';
 import '../models/attendance_record.dart';
 import '../models/attendance_session.dart';
 import '../models/classroom.dart';
@@ -18,46 +22,130 @@ class TeacherProvider extends ChangeNotifier {
   bool _isLoadingDashboard = false;
   bool _isLoadingClasses = false;
   bool _isLoadingReport = false;
+  bool _isLoadingSheet = false;
   bool _isSubmitting = false;
   String? _errorMessage;
 
   TeacherDashboardStats? _dashboardStats;
+  TeacherDashboardOverview? _dashboardOverview;
+  ClassAttendanceSheet? _classSheet;
   List<Classroom> _classes = [];
   Classroom? _selectedReportClass;
   ClassAttendanceReport? _classReport;
+  DateTime? _lastDashboardUpdated;
+
+  RealtimeChannel? _dashboardRealtimeChannel;
+  Timer? _realtimeDebounce;
+  String? _realtimeTeacherId;
 
   bool get isLoadingDashboard => _isLoadingDashboard;
   bool get isLoadingClasses => _isLoadingClasses;
   bool get isLoadingReport => _isLoadingReport;
+  bool get isLoadingSheet => _isLoadingSheet;
   bool get isSubmitting => _isSubmitting;
   String? get errorMessage => _errorMessage;
 
   TeacherDashboardStats? get dashboardStats => _dashboardStats;
+  TeacherDashboardOverview? get dashboardOverview => _dashboardOverview;
+  ClassAttendanceSheet? get classSheet => _classSheet;
   List<Classroom> get classes => _classes;
   Classroom? get selectedReportClass => _selectedReportClass;
   ClassAttendanceReport? get classReport => _classReport;
+  DateTime? get lastDashboardUpdated => _lastDashboardUpdated;
 
   void reset() {
+    unsubscribeDashboardRealtime();
     _dashboardStats = null;
+    _dashboardOverview = null;
+    _classSheet = null;
     _classes = [];
     _selectedReportClass = null;
     _classReport = null;
+    _lastDashboardUpdated = null;
     _errorMessage = null;
     notifyListeners();
   }
 
-  Future<void> loadDashboard(String teacherId) async {
-    _isLoadingDashboard = true;
-    _errorMessage = null;
-    notifyListeners();
+  Future<void> loadDashboard(String teacherId, {bool silent = false}) async {
+    if (!silent) {
+      _isLoadingDashboard = true;
+      _errorMessage = null;
+      notifyListeners();
+    }
 
     try {
-      _dashboardStats = await _service.fetchTeacherDashboardStats(teacherId);
+      final overview = await _service.fetchTeacherDashboardOverview();
+      _dashboardOverview = overview;
+      _lastDashboardUpdated = overview.fetchedAt;
+      _dashboardStats = TeacherDashboardStats(
+        totalClasses: overview.totalClasses,
+        totalStudents: overview.totalStudents,
+        todaySessions: overview.todaySessionsCount,
+        activeSessions: overview.activeSessions,
+        recentSessions: overview.recentSessions.map((r) => r.session).toList(),
+      );
+      if (overview.classCards.isNotEmpty) {
+        _classes = overview.classCards.map((c) => c.classroom).toList();
+      }
     } catch (e) {
-      _errorMessage = AppUtils.extractErrorMessage(e);
+      if (!silent) {
+        _errorMessage = AppUtils.extractErrorMessage(e);
+      }
     } finally {
-      _isLoadingDashboard = false;
+      if (!silent) {
+        _isLoadingDashboard = false;
+      }
       notifyListeners();
+    }
+  }
+
+  void subscribeDashboardRealtime(String teacherId) {
+    if (_realtimeTeacherId == teacherId && _dashboardRealtimeChannel != null) {
+      return;
+    }
+    unsubscribeDashboardRealtime();
+    _realtimeTeacherId = teacherId;
+
+    void scheduleRefresh() {
+      _realtimeDebounce?.cancel();
+      _realtimeDebounce = Timer(const Duration(milliseconds: 500), () {
+        if (_realtimeTeacherId != null) {
+          loadDashboard(_realtimeTeacherId!, silent: true);
+        }
+      });
+    }
+
+    final client = _service.supabaseClient;
+    _dashboardRealtimeChannel = client
+        .channel('teacher_dashboard_$teacherId')
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'attendance_records',
+          callback: (_) => scheduleRefresh(),
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'attendance_sessions',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'teacher_id',
+            value: teacherId,
+          ),
+          callback: (_) => scheduleRefresh(),
+        )
+        .subscribe();
+  }
+
+  void unsubscribeDashboardRealtime() {
+    _realtimeDebounce?.cancel();
+    _realtimeDebounce = null;
+    _realtimeTeacherId = null;
+    final channel = _dashboardRealtimeChannel;
+    _dashboardRealtimeChannel = null;
+    if (channel != null) {
+      _service.supabaseClient.removeChannel(channel);
     }
   }
 
@@ -88,6 +176,12 @@ class TeacherProvider extends ChangeNotifier {
     required String teacherId,
     required String name,
     required String subject,
+    List<int>? daysOfWeek,
+    String? startTime,
+    String? endTime,
+    String timezone = 'Asia/Kolkata',
+    double? attendanceMaxMarks,
+    double lateCountsAs = 1.0,
   }) async {
     _isSubmitting = true;
     _errorMessage = null;
@@ -98,12 +192,62 @@ class TeacherProvider extends ChangeNotifier {
         teacherId: teacherId,
         name: name,
         subject: subject,
+        daysOfWeek: daysOfWeek,
+        startTime: startTime,
+        endTime: endTime,
+        timezone: timezone,
+        attendanceMaxMarks: attendanceMaxMarks,
+        lateCountsAs: lateCountsAs,
       );
       _classes = [created, ..._classes];
       _selectedReportClass ??= created;
-      // Refresh dashboard stats silently.
-      _dashboardStats = await _service.fetchTeacherDashboardStats(teacherId);
+      await loadDashboard(teacherId, silent: true);
       return created;
+    } catch (e) {
+      _errorMessage = AppUtils.extractErrorMessage(e);
+      return null;
+    } finally {
+      _isSubmitting = false;
+      notifyListeners();
+    }
+  }
+
+  Future<Classroom?> updateClassSettings({
+    required String teacherId,
+    required String classId,
+    required List<int> daysOfWeek,
+    required String? startTime,
+    required String? endTime,
+    String timezone = 'Asia/Kolkata',
+    double? attendanceMaxMarks,
+    double lateCountsAs = 1.0,
+  }) async {
+    _isSubmitting = true;
+    _errorMessage = null;
+    notifyListeners();
+
+    try {
+      final updated = await _service.updateClassSettings(
+        classId: classId,
+        daysOfWeek: daysOfWeek,
+        startTime: startTime,
+        endTime: endTime,
+        timezone: timezone,
+        attendanceMaxMarks: attendanceMaxMarks,
+        lateCountsAs: lateCountsAs,
+      );
+      _classes = _classes
+          .map((c) => c.id == classId ? updated : c)
+          .toList();
+      if (_selectedReportClass?.id == classId) {
+        _selectedReportClass = updated;
+      }
+      await Future.wait([
+        loadDashboard(teacherId, silent: true),
+        if (_classSheet?.classroom.id == classId)
+          loadClassSheet(classId, silent: true),
+      ]);
+      return updated;
     } catch (e) {
       _errorMessage = AppUtils.extractErrorMessage(e);
       return null;
@@ -242,5 +386,41 @@ class TeacherProvider extends ChangeNotifier {
       _isLoadingReport = false;
       notifyListeners();
     }
+  }
+
+  Future<ClassAttendanceSheet?> loadClassSheet(
+    String classId, {
+    bool silent = false,
+  }) async {
+    if (!silent) {
+      _isLoadingSheet = true;
+      _errorMessage = null;
+      notifyListeners();
+    }
+
+    try {
+      final sheet = await _service.fetchClassAttendanceSheet(classId);
+      _classSheet = sheet;
+      return sheet;
+    } catch (e) {
+      if (!silent) {
+        _errorMessage = AppUtils.extractErrorMessage(e);
+      }
+      return null;
+    } finally {
+      if (!silent) {
+        _isLoadingSheet = false;
+      }
+      notifyListeners();
+    }
+  }
+
+  Future<List<ClassAttendanceSheet>> fetchAllClassSheets(
+    String teacherId,
+  ) async {
+    if (_classes.isEmpty) {
+      await loadClasses(teacherId);
+    }
+    return _service.fetchAllClassSheets(_classes);
   }
 }

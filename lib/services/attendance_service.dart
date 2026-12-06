@@ -1,6 +1,7 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../core/utils/app_utils.dart';
+import '../models/attendance_analytics_models.dart';
 import '../models/attendance_record.dart';
 import '../models/attendance_session.dart';
 import '../models/classroom.dart';
@@ -46,23 +47,36 @@ class AttendanceService {
         .toList();
   }
 
-  /// Creates a new class with a unique 6-character join code.
+  /// Creates a new class with a unique 6-character join code and optional schedule.
   Future<Classroom> createClass({
     required String teacherId,
     required String name,
     required String subject,
+    List<int>? daysOfWeek,
+    String? startTime,
+    String? endTime,
+    String timezone = 'Asia/Kolkata',
+    double? attendanceMaxMarks,
+    double lateCountsAs = 1.0,
   }) async {
     for (int attempt = 0; attempt < 5; attempt++) {
       final code = AppUtils.generateClassCode();
       try {
+        final payload = <String, dynamic>{
+          'teacher_id': teacherId,
+          'name': name.trim(),
+          'subject': subject.trim(),
+          'class_code': code,
+          'timezone': timezone,
+          'late_counts_as': lateCountsAs,
+          'days_of_week': ?daysOfWeek,
+          'start_time': ?startTime,
+          'end_time': ?endTime,
+          'attendance_max_marks': attendanceMaxMarks,
+        };
         final row = await _client
             .from('classes')
-            .insert({
-              'teacher_id': teacherId,
-              'name': name.trim(),
-              'subject': subject.trim(),
-              'class_code': code,
-            })
+            .insert(payload)
             .select('*, enrollments(count)')
             .single();
         return Classroom.fromJson(row);
@@ -74,6 +88,32 @@ class AttendanceService {
       }
     }
     throw Exception('Could not generate a unique class code. Please retry.');
+  }
+
+  /// Updates schedule and grading settings for an existing class.
+  Future<Classroom> updateClassSettings({
+    required String classId,
+    required List<int> daysOfWeek,
+    required String? startTime,
+    required String? endTime,
+    String timezone = 'Asia/Kolkata',
+    double? attendanceMaxMarks,
+    double lateCountsAs = 1.0,
+  }) async {
+    final row = await _client
+        .from('classes')
+        .update({
+          'days_of_week': daysOfWeek,
+          'start_time': startTime,
+          'end_time': endTime,
+          'timezone': timezone,
+          'attendance_max_marks': attendanceMaxMarks,
+          'late_counts_as': lateCountsAs,
+        })
+        .eq('id', classId)
+        .select('*, enrollments(count)')
+        .single();
+    return Classroom.fromJson(row);
   }
 
   /// Deletes a class owned by the current teacher.
@@ -189,7 +229,7 @@ class AttendanceService {
   /// Ends an active session and automatically marks unrecorded students absent.
   Future<void> endAttendanceSession(String sessionId) async {
     await _client.rpc(
-      'end_attendance_session',
+      'finalize_session',
       params: {'p_session_id': sessionId},
     );
   }
@@ -375,40 +415,23 @@ class AttendanceService {
   // STUDENT OPERATIONS
   // ===========================================================================
 
-  /// Fetches enrolled classes for [studentId], annotated with per-class attendance %.
+  /// Fetches enrolled classes for [studentId] with accurate DB-computed attendance & marks.
   Future<List<Classroom>> fetchStudentClasses(String studentId) async {
-    final rows = await _client
-        .from('enrollments')
-        .select('*, classes(*, profiles(full_name))')
-        .eq('student_id', studentId)
-        .order('joined_at', ascending: false);
-
-    final enrollments = (rows as List<dynamic>)
-        .map((e) => Enrollment.fromJson(e as Map<String, dynamic>))
+    final response = await _client.rpc('get_my_classes_attendance');
+    final rows = response as List<dynamic>? ?? const [];
+    return rows
+        .whereType<Map<String, dynamic>>()
+        .map(Classroom.fromJson)
         .toList();
+  }
 
-    final records = await fetchStudentHistory(studentId);
-    final byClass = <String, List<AttendanceRecord>>{};
-    for (final rec in records) {
-      byClass.putIfAbsent(rec.classId, () => []).add(rec);
-    }
-
-    return enrollments.where((e) => e.classroom != null).map((e) {
-      final cls = e.classroom!;
-      final classRecords = byClass[cls.id] ?? [];
-      double pct = 100.0;
-      if (classRecords.isNotEmpty) {
-        final attended = classRecords
-            .where(
-              (r) =>
-                  r.status == AttendanceStatus.present ||
-                  r.status == AttendanceStatus.late,
-            )
-            .length;
-        pct = (attended / classRecords.length) * 100.0;
-      }
-      return cls.copyWith(attendancePercentage: pct);
-    }).toList();
+  /// Fetches student's own detailed attendance, marks, and session history for [classId].
+  Future<StudentClassDetailData> fetchMyClassAttendance(String classId) async {
+    final response = await _client.rpc(
+      'get_my_class_attendance',
+      params: {'p_class_id': classId},
+    );
+    return StudentClassDetailData.fromJson(response as Map<String, dynamic>);
   }
 
   /// Looks up a class by its 6-character join code and enrolls the student.
@@ -520,4 +543,37 @@ class AttendanceService {
         .map((e) => AttendanceRecord.fromJson(e as Map<String, dynamic>))
         .toList();
   }
+
+  /// Fetches timezone-aware teacher dashboard metrics, today's schedule, class cards, and trend.
+  Future<TeacherDashboardOverview> fetchTeacherDashboardOverview({
+    String? dateIso,
+  }) async {
+    final response = await _client.rpc(
+      'get_teacher_dashboard',
+      params: dateIso != null ? {'p_date': dateIso} : null,
+    );
+    return TeacherDashboardOverview.fromJson(
+      response as Map<String, dynamic>,
+    );
+  }
+
+  /// Fetches the live attendance sheet (students, counts, marks, and per-session statuses) for [classId].
+  Future<ClassAttendanceSheet> fetchClassAttendanceSheet(String classId) async {
+    final response = await _client.rpc(
+      'get_class_attendance_sheet',
+      params: {'p_class_id': classId},
+    );
+    return ClassAttendanceSheet.fromJson(response as Map<String, dynamic>);
+  }
+
+  /// Fetches attendance sheets across all [classes] for summary export.
+  Future<List<ClassAttendanceSheet>> fetchAllClassSheets(
+    List<Classroom> classes,
+  ) async {
+    return Future.wait(
+      classes.map((c) => fetchClassAttendanceSheet(c.id)),
+    );
+  }
+
+  SupabaseClient get supabaseClient => _client;
 }

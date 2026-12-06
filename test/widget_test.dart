@@ -6,14 +6,20 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_mlkit_face_detection/google_mlkit_face_detection.dart';
 import 'package:image/image.dart' as img;
+import 'package:csv/csv.dart';
+import 'package:excel/excel.dart';
 import 'package:smart_attendance_system/core/utils/app_utils.dart';
+import 'package:smart_attendance_system/models/attendance_analytics_models.dart';
 import 'package:smart_attendance_system/models/attendance_record.dart';
+import 'package:smart_attendance_system/models/classroom.dart';
 import 'package:smart_attendance_system/models/report_models.dart';
 import 'package:smart_attendance_system/models/user_profile.dart';
 import 'package:smart_attendance_system/core/constants/app_config.dart';
 import 'package:smart_attendance_system/screens/auth/otp_verify_screen.dart';
+import 'package:smart_attendance_system/services/export_service.dart';
 import 'package:smart_attendance_system/services/face_auth_service.dart';
 import 'package:smart_attendance_system/services/face_embedding_service.dart';
+import 'package:smart_attendance_system/services/reminder_service.dart';
 import 'package:smart_attendance_system/services/session_timeout_service.dart';
 import 'package:smart_attendance_system/widgets/status_badge.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -551,6 +557,241 @@ void main() {
       expect(expiredService.isRunning, isFalse);
       expect(await store.readDeadlineMs(), isNull);
       expiredService.dispose();
+    });
+  });
+
+  group('Attendance math & marks formula', () {
+    test('calculates percentage with tunable late_counts_as and marks', () {
+      // 3 present, 1 late (0.5 weight), 1 absent => 3.5 / 5 = 70.00%
+      final pctHalf = Classroom.computePercentage(
+        presentCount: 3,
+        lateCount: 1,
+        totalSessions: 5,
+        lateCountsAs: 0.5,
+      );
+      expect(pctHalf, 70.00);
+      expect(
+        Classroom.computeMarks(percentage: pctHalf, maxMarks: 5.0),
+        3.50,
+      );
+
+      // Default late_counts_as = 1.0 => 4 / 5 = 80.00% -> 4.00 / 5 marks
+      final pctFull = Classroom.computePercentage(
+        presentCount: 3,
+        lateCount: 1,
+        totalSessions: 5,
+      );
+      expect(pctFull, 80.00);
+      expect(
+        Classroom.computeMarks(percentage: pctFull, maxMarks: 5.0),
+        4.00,
+      );
+
+      // Zero sessions & unset max marks
+      expect(
+        Classroom.computePercentage(
+          presentCount: 0,
+          lateCount: 0,
+          totalSessions: 0,
+        ),
+        0.00,
+      );
+      expect(
+        Classroom.computeMarks(percentage: 85.0, maxMarks: null),
+        isNull,
+      );
+
+      // Rounding check: 2.5 / 3 = 83.33%, 83.33% * 5 = 4.17
+      final pctRound = Classroom.computePercentage(
+        presentCount: 2,
+        lateCount: 1,
+        totalSessions: 3,
+        lateCountsAs: 0.5,
+      );
+      expect(pctRound, 83.33);
+      expect(
+        Classroom.computeMarks(percentage: pctRound, maxMarks: 5.0),
+        4.17,
+      );
+    });
+  });
+
+  group('ReminderService schedule math', () {
+    test('schedules 15m and 10m alerts for matching days and midnight rollover',
+        () {
+      // Class on Monday (1) & Wednesday (3) at 00:05 IST (+05:30).
+      // Monday 00:05 IST is Sunday 18:35 UTC; reminders fire Sunday 18:20 UTC
+      // (Sunday 23:50 IST) and 18:25 UTC (Sunday 23:55 IST)!
+      final midnightClass = Classroom(
+        id: 'cls-midnight',
+        teacherId: 't-1',
+        name: 'Maths',
+        subject: 'Calculus',
+        classCode: 'MTH101',
+        createdAt: DateTime.utc(2026, 12, 1),
+        daysOfWeek: const [1, 3],
+        startTime: '00:05:00',
+        endTime: '01:05:00',
+        timezone: 'Asia/Kolkata',
+      );
+
+      // Start at Sunday 2026-12-06 18:00:00Z (= Mon 2026-12-07 23:30? No, Sun 23:30 IST!)
+      final nowUtc = DateTime.utc(2026, 12, 6, 18, 0, 0);
+      final occurrences = ReminderService.computeReminderOccurrences(
+        classes: [midnightClass],
+        nowUtc: nowUtc,
+        horizonDays: 7,
+      );
+
+      // 7 days starting Sunday Dec 6 includes Mon Dec 7 & Wed Dec 9 => 2 days * 2 = 4 reminders
+      expect(occurrences.length, 4);
+      final first15 = occurrences[0];
+      final first10 = occurrences[1];
+      expect(first15.offsetMinutes, 15);
+      expect(first10.offsetMinutes, 10);
+      expect(first15.body, contains('15 minutes'));
+      expect(first10.body, contains('10 minutes'));
+      // Rolled back across midnight into Dec 6 IST (23:50 & 23:55) / 18:20Z & 18:25Z
+      expect(first15.fireAtUtc.year, 2026);
+      expect(first15.fireAtUtc.month, 12);
+      expect(first15.fireAtUtc.day, 6);
+      expect(first15.fireAtUtc.hour, 18);
+      expect(first15.fireAtUtc.minute, 20);
+      expect(first10.fireAtUtc.minute, 25);
+
+      // Verify deterministic IDs remain stable across recomputations
+      final recomputed = ReminderService.computeReminderOccurrences(
+        classes: [midnightClass],
+        nowUtc: nowUtc,
+        horizonDays: 7,
+      );
+      expect(recomputed.first.notificationId, first15.notificationId);
+    });
+  });
+
+  group('ExportService Excel and CSV', () {
+    test('builds valid xlsx and csv with metadata, columns, math, and <75% highlight',
+        () {
+      final classroom = Classroom(
+        id: 'cls-1',
+        teacherId: 't-1',
+        name: 'CS 101',
+        subject: 'Algorithms',
+        classCode: 'ALG101',
+        createdAt: DateTime.utc(2026, 12, 1),
+        teacherName: 'Prof Ada',
+        daysOfWeek: const [1, 3, 5],
+        startTime: '10:00:00',
+        endTime: '11:00:00',
+        attendanceMaxMarks: 10.0,
+        lateCountsAs: 0.5,
+      );
+
+      final s1 = SheetSessionColumn(
+        id: 'sess-1',
+        startsAt: DateTime.utc(2026, 12, 4, 4, 30),
+        expiresAt: DateTime.utc(2026, 12, 4, 4, 35),
+        isActive: false,
+        localDate: '2026-12-04',
+        presentCount: 1,
+        lateCount: 0,
+        absentCount: 1,
+      );
+      final s2 = SheetSessionColumn(
+        id: 'sess-2',
+        startsAt: DateTime.utc(2026, 12, 5, 4, 30),
+        expiresAt: DateTime.utc(2026, 12, 5, 4, 35),
+        isActive: false,
+        localDate: '2026-12-05',
+        presentCount: 1,
+        lateCount: 1,
+        absentCount: 0,
+      );
+
+      final alice = SheetStudentRow(
+        studentId: 'stu-1',
+        rollNumber: 'CS01',
+        name: 'Alice',
+        email: 'alice@example.com',
+        joinedAt: DateTime.utc(2026, 12, 1),
+        presentCount: 1,
+        lateCount: 1,
+        absentCount: 0,
+        totalSessions: 2,
+        percentage: 75.0,
+        marks: 7.5,
+        sessionStatuses: const {
+          'sess-1': AttendanceStatus.present,
+          'sess-2': AttendanceStatus.late,
+        },
+      );
+      final bob = SheetStudentRow(
+        studentId: 'stu-2',
+        rollNumber: 'CS02',
+        name: 'Bob Low',
+        email: 'bob@example.com',
+        joinedAt: DateTime.utc(2026, 12, 1),
+        presentCount: 0,
+        lateCount: 1,
+        absentCount: 1,
+        totalSessions: 2,
+        percentage: 25.0,
+        marks: 2.5,
+        sessionStatuses: const {
+          'sess-1': AttendanceStatus.absent,
+          'sess-2': AttendanceStatus.late,
+        },
+      );
+
+      final sheet = ClassAttendanceSheet(
+        classroom: classroom,
+        sessions: [s1, s2],
+        students: [alice, bob],
+      );
+
+      final xlsxBytes = ExportService.buildClassAttendanceExcelBytesSync(
+        sheet,
+        generatedAt: DateTime(2026, 12, 6, 10, 0),
+      );
+      final decoded = Excel.decodeBytes(xlsxBytes);
+      expect(decoded.tables.containsKey('Attendance'), isTrue);
+      final table = decoded['Attendance'];
+
+      expect(table.rows[0][1]?.value?.toString(), 'CS 101');
+      expect(table.rows[1][1]?.value?.toString(), 'Algorithms');
+      expect(table.rows[2][1]?.value?.toString(), 'Prof Ada');
+      expect(table.rows[6][0]?.value?.toString(), 'Roll No');
+      expect(table.rows[6][2]?.value?.toString(), '2026-12-04');
+      expect(table.rows[6][3]?.value?.toString(), '2026-12-05');
+      expect(table.rows[7][1]?.value?.toString(), 'Alice');
+      expect(table.rows[7][2]?.value?.toString(), 'P');
+      expect(table.rows[7][3]?.value?.toString(), 'L');
+      expect(table.rows[8][1]?.value?.toString(), 'Bob Low');
+      // Bob has <75% attendance so his row should have red50 background highlight.
+      expect(
+        table.rows[8][1]?.cellStyle?.backgroundColor.colorHex,
+        ExcelColor.red50.colorHex,
+      );
+
+      final csvString = ExportService.buildClassAttendanceCsvSync(
+        sheet,
+        generatedAt: DateTime(2026, 12, 6, 10, 0),
+      );
+      final csvRows = csv.decode(csvString);
+      expect(csvRows[0][1], 'CS 101');
+      // Default csv decoder has skipEmptyLines=true, so header row sits at index 5.
+      expect(csvRows[5][0], 'Roll No');
+      expect(csvRows[6][1], 'Alice');
+      expect(csvRows[6][8], '75.00%');
+      expect(csvRows[7][9], '2.50');
+
+      final summaryBytes = ExportService.buildAllClassesSummaryExcelBytesSync(
+        [sheet],
+        generatedAt: DateTime(2026, 12, 6, 10, 0),
+      );
+      final decodedSummary = Excel.decodeBytes(summaryBytes);
+      expect(decodedSummary.tables.containsKey('All Classes Summary'), isTrue);
+      expect(decodedSummary['All Classes Summary'].rows[4][4]?.value?.toString(), 'Alice');
     });
   });
 }

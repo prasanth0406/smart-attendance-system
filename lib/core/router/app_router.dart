@@ -11,6 +11,7 @@ import '../../screens/auth/signup_screen.dart';
 import '../../screens/auth/splash_screen.dart';
 import '../../screens/student/face_enroll_screen.dart';
 import '../../screens/student/mark_attendance_screen.dart';
+import '../../screens/student/student_class_detail_screen.dart';
 import '../../screens/student/student_shell_screen.dart';
 import '../../screens/teacher/class_detail_screen.dart';
 import '../../screens/teacher/session_detail_screen.dart';
@@ -155,6 +156,19 @@ GoRouter createAppRouter(
             builder: (context, state) {
               final sessionId = state.uri.queryParameters['sessionId'];
               return MarkAttendanceScreen(initialSessionId: sessionId);
+            },
+          ),
+          GoRoute(
+            path: 'class/:classId',
+            builder: (context, state) {
+              final classId = state.pathParameters['classId']!;
+              final classroom = state.extra is Classroom
+                  ? state.extra as Classroom
+                  : null;
+              return StudentClassDetailScreen(
+                classId: classId,
+                initialClass: classroom,
+              );
             },
           ),
         ],

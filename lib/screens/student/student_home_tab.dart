@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import '../../core/constants/app_constants.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/app_utils.dart';
+import '../../models/classroom.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/student_provider.dart';
 import '../../widgets/empty_state.dart';
@@ -158,7 +159,10 @@ class StudentHomeTab extends StatelessWidget {
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              student.history.isEmpty
+                              (student.totalPresent +
+                                          student.totalLate +
+                                          student.totalAbsent) ==
+                                      0
                                   ? 'No sessions recorded yet'
                                   : isLow
                                       ? 'Below 75% minimum requirement'
@@ -290,6 +294,91 @@ class StudentHomeTab extends StatelessWidget {
                     ),
                   );
                 }),
+              if (student.classes.isNotEmpty) ...[
+                const SizedBox(height: 22),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'My Classes & Marks',
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: () => onSwitchTab(1),
+                      child: const Text('See All'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                ...student.classes.map((cls) {
+                  final pct = cls.attendancePercentage ?? 0.0;
+                  final isClsLow = (cls.totalSessions ?? 0) > 0 && pct < 75.0;
+                  final color = isClsLow
+                      ? AppTheme.absentColor
+                      : AppTheme.presentColor;
+                  return Card(
+                    margin: const EdgeInsets.only(bottom: 10),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(18),
+                      onTap: () => context.push(
+                        '/student/class/${cls.id}',
+                        extra: cls,
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.all(14),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    '${cls.name} • ${cls.subject}',
+                                    style: theme.textTheme.titleSmall?.copyWith(
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                                Text(
+                                  '${pct.toStringAsFixed(1)}%',
+                                  style: theme.textTheme.titleMedium?.copyWith(
+                                    color: color,
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 12,
+                              runSpacing: 4,
+                              children: [
+                                Text(
+                                  'P: ${cls.presentCount ?? 0}  L: ${cls.lateCount ?? 0}  A: ${cls.absentCount ?? 0}',
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                if (cls.attendanceMaxMarks != null &&
+                                    cls.marks != null)
+                                  Text(
+                                    'Attendance marks: ${Classroom.formatCompactNumber(cls.marks!)} / ${Classroom.formatCompactNumber(cls.attendanceMaxMarks!)}',
+                                    style: theme.textTheme.labelSmall?.copyWith(
+                                      color: theme.colorScheme.primary,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                }),
+              ],
             ],
           ],
         ),

@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../core/utils/app_utils.dart';
+import '../models/attendance_analytics_models.dart';
 import '../models/attendance_record.dart';
 import '../models/attendance_session.dart';
 import '../models/classroom.dart';
@@ -32,6 +33,19 @@ class StudentProvider extends ChangeNotifier {
   List<AttendanceRecord> get history => _history;
 
   double get overallAttendancePercentage {
+    final withSessions = _classes.where((c) => (c.totalSessions ?? 0) > 0);
+    if (withSessions.isNotEmpty) {
+      int totalSessions = 0;
+      double totalWeighted = 0;
+      for (final c in withSessions) {
+        totalSessions += c.totalSessions ?? 0;
+        totalWeighted += (c.presentCount ?? 0) +
+            ((c.lateCount ?? 0) * c.lateCountsAs);
+      }
+      if (totalSessions > 0) {
+        return Classroom.round2((totalWeighted / totalSessions) * 100.0);
+      }
+    }
     if (_history.isEmpty) return 100.0;
     final attended = _history
         .where(
@@ -40,15 +54,33 @@ class StudentProvider extends ChangeNotifier {
               r.status == AttendanceStatus.late,
         )
         .length;
-    return (attended / _history.length) * 100.0;
+    return Classroom.round2((attended / _history.length) * 100.0);
   }
 
-  int get totalPresent =>
-      _history.where((r) => r.status == AttendanceStatus.present).length;
-  int get totalLate =>
-      _history.where((r) => r.status == AttendanceStatus.late).length;
-  int get totalAbsent =>
-      _history.where((r) => r.status == AttendanceStatus.absent).length;
+  int get totalPresent {
+    if (_classes.any((c) => c.presentCount != null)) {
+      return _classes.fold<int>(0, (sum, c) => sum + (c.presentCount ?? 0));
+    }
+    return _history.where((r) => r.status == AttendanceStatus.present).length;
+  }
+
+  int get totalLate {
+    if (_classes.any((c) => c.lateCount != null)) {
+      return _classes.fold<int>(0, (sum, c) => sum + (c.lateCount ?? 0));
+    }
+    return _history.where((r) => r.status == AttendanceStatus.late).length;
+  }
+
+  int get totalAbsent {
+    if (_classes.any((c) => c.absentCount != null)) {
+      return _classes.fold<int>(0, (sum, c) => sum + (c.absentCount ?? 0));
+    }
+    return _history.where((r) => r.status == AttendanceStatus.absent).length;
+  }
+
+  Future<StudentClassDetailData> fetchMyClassDetail(String classId) {
+    return _service.fetchMyClassAttendance(classId);
+  }
 
   void reset() {
     _classes = [];

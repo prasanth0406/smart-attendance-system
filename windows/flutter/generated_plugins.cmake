@@ -5,11 +5,14 @@
 list(APPEND FLUTTER_PLUGIN_LIST
   app_links
   flutter_ble_peripheral
+  flutter_timezone
   permission_handler_windows
+  share_plus
   url_launcher_windows
 )
 
 list(APPEND FLUTTER_FFI_PLUGIN_LIST
+  flutter_local_notifications_windows
   jni
   tflite_flutter
 )

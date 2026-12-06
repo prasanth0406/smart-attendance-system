@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/app_utils.dart';
+import '../../models/classroom.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/teacher_provider.dart';
 import '../../widgets/empty_state.dart';
@@ -145,6 +146,17 @@ class TeacherClassesTab extends StatelessWidget {
                                               highlight: true,
                                             ),
                                           ),
+                                          if (cls.hasSchedule)
+                                            _PillChip(
+                                              icon: Icons.schedule_rounded,
+                                              label: cls.scheduleSummary,
+                                            ),
+                                          if (cls.attendanceMaxMarks != null)
+                                            _PillChip(
+                                              icon: Icons.grade_outlined,
+                                              label:
+                                                  'Marks: ${Classroom.formatCompactNumber(cls.attendanceMaxMarks!)}',
+                                            ),
                                         ],
                                       ),
                                     ],
@@ -168,67 +180,207 @@ class TeacherClassesTab extends StatelessWidget {
   ) async {
     final nameCtrl = TextEditingController();
     final subjectCtrl = TextEditingController();
+    final maxMarksCtrl = TextEditingController();
     final formKey = GlobalKey<FormState>();
+    final selectedDays = <int>{1, 3, 5};
+    TimeOfDay startTime = const TimeOfDay(hour: 9, minute: 0);
+    TimeOfDay endTime = const TimeOfDay(hour: 10, minute: 0);
+    String? scheduleError;
+
+    String formatDbTime(TimeOfDay t) =>
+        '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}:00';
 
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Create New Class'),
-        content: Form(
-          key: formKey,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextFormField(
-                controller: nameCtrl,
-                textCapitalization: TextCapitalization.words,
-                decoration: const InputDecoration(
-                  labelText: 'Class Name',
-                  hintText: 'e.g. CS-301 Section A',
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final startMins = startTime.hour * 60 + startTime.minute;
+          final endMins = endTime.hour * 60 + endTime.minute;
+          final validTime = endMins > startMins;
+
+          return AlertDialog(
+            title: const Text('Create New Class'),
+            content: SingleChildScrollView(
+              child: Form(
+                key: formKey,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextFormField(
+                      controller: nameCtrl,
+                      textCapitalization: TextCapitalization.words,
+                      decoration: const InputDecoration(
+                        labelText: 'Class Name',
+                        hintText: 'e.g. CS-301 Section A',
+                      ),
+                      validator: (v) => (v == null || v.trim().isEmpty)
+                          ? 'Class name is required'
+                          : null,
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: subjectCtrl,
+                      textCapitalization: TextCapitalization.words,
+                      decoration: const InputDecoration(
+                        labelText: 'Subject',
+                        hintText: 'e.g. Data Structures',
+                      ),
+                      validator: (v) => (v == null || v.trim().isEmpty)
+                          ? 'Subject is required'
+                          : null,
+                    ),
+                    const SizedBox(height: 16),
+                    Text(
+                      'Class Days',
+                      style: Theme.of(ctx).textTheme.labelLarge?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: Classroom.weekdayShortLabels.entries.map((e) {
+                        final isSelected = selectedDays.contains(e.key);
+                        return FilterChip(
+                          label: Text(e.value),
+                          selected: isSelected,
+                          onSelected: (val) {
+                            setDialogState(() {
+                              scheduleError = null;
+                              if (val) {
+                                selectedDays.add(e.key);
+                              } else {
+                                selectedDays.remove(e.key);
+                              }
+                            });
+                          },
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () async {
+                              final picked = await showTimePicker(
+                                context: ctx,
+                                initialTime: startTime,
+                              );
+                              if (picked != null) {
+                                setDialogState(() {
+                                  startTime = picked;
+                                  scheduleError = null;
+                                });
+                              }
+                            },
+                            icon: const Icon(Icons.schedule_rounded, size: 18),
+                            label: Text('Start\n${startTime.format(ctx)}'),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            onPressed: () async {
+                              final picked = await showTimePicker(
+                                context: ctx,
+                                initialTime: endTime,
+                              );
+                              if (picked != null) {
+                                setDialogState(() {
+                                  endTime = picked;
+                                  scheduleError = null;
+                                });
+                              }
+                            },
+                            icon: const Icon(Icons.schedule_outlined, size: 18),
+                            label: Text('End\n${endTime.format(ctx)}'),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (scheduleError != null) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        scheduleError!,
+                        style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                          color: Theme.of(ctx).colorScheme.error,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      controller: maxMarksCtrl,
+                      keyboardType: const TextInputType.numberWithOptions(
+                        decimal: true,
+                      ),
+                      decoration: const InputDecoration(
+                        labelText: 'Attendance marks (out of)',
+                        hintText: 'Optional, e.g. 5 or 10',
+                      ),
+                      validator: (v) {
+                        final raw = v?.trim() ?? '';
+                        if (raw.isEmpty) return null;
+                        final parsed = double.tryParse(raw);
+                        if (parsed == null || parsed <= 0 || parsed > 1000) {
+                          return 'Enter a valid positive number';
+                        }
+                        return null;
+                      },
+                    ),
+                  ],
                 ),
-                validator: (v) => (v == null || v.trim().isEmpty)
-                    ? 'Class name is required'
-                    : null,
               ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: subjectCtrl,
-                textCapitalization: TextCapitalization.words,
-                decoration: const InputDecoration(
-                  labelText: 'Subject',
-                  hintText: 'e.g. Data Structures',
-                ),
-                validator: (v) => (v == null || v.trim().isEmpty)
-                    ? 'Subject is required'
-                    : null,
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                style: FilledButton.styleFrom(minimumSize: const Size(100, 42)),
+                onPressed: () {
+                  final fieldsOk = formKey.currentState?.validate() ?? false;
+                  if (selectedDays.isEmpty) {
+                    setDialogState(() {
+                      scheduleError = 'Select at least one day.';
+                    });
+                    return;
+                  }
+                  if (!validTime) {
+                    setDialogState(() {
+                      scheduleError = 'End time must be after start time.';
+                    });
+                    return;
+                  }
+                  if (fieldsOk) {
+                    Navigator.of(ctx).pop(true);
+                  }
+                },
+                child: const Text('Create'),
               ),
             ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(minimumSize: const Size(100, 42)),
-            onPressed: () {
-              if (formKey.currentState?.validate() ?? false) {
-                Navigator.of(ctx).pop(true);
-              }
-            },
-            child: const Text('Create'),
-          ),
-        ],
+          );
+        },
       ),
     );
 
     if (confirmed == true && context.mounted) {
       final teacher = context.read<TeacherProvider>();
+      final sortedDays = selectedDays.toList()..sort();
+      final rawMarks = maxMarksCtrl.text.trim();
+      final maxMarks = rawMarks.isEmpty ? null : double.tryParse(rawMarks);
       final created = await teacher.createClass(
         teacherId: teacherId,
         name: nameCtrl.text,
         subject: subjectCtrl.text,
+        daysOfWeek: sortedDays,
+        startTime: formatDbTime(startTime),
+        endTime: formatDbTime(endTime),
+        attendanceMaxMarks: maxMarks,
       );
       if (context.mounted) {
         AppUtils.showSnackBar(
@@ -244,6 +396,7 @@ class TeacherClassesTab extends StatelessWidget {
 
     nameCtrl.dispose();
     subjectCtrl.dispose();
+    maxMarksCtrl.dispose();
   }
 }
 

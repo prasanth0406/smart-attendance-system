@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../providers/auth_provider.dart';
 import '../../providers/teacher_provider.dart';
+import '../../services/reminder_service.dart';
 import '../../widgets/profile_tab.dart';
 import 'teacher_classes_tab.dart';
 import 'teacher_dashboard_tab.dart';
@@ -16,19 +19,57 @@ class TeacherShellScreen extends StatefulWidget {
   State<TeacherShellScreen> createState() => _TeacherShellScreenState();
 }
 
-class _TeacherShellScreenState extends State<TeacherShellScreen> {
+class _TeacherShellScreenState extends State<TeacherShellScreen>
+    with WidgetsBindingObserver {
   int _currentIndex = 0;
+  Timer? _midnightTimer;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _loadInitialData());
+    WidgetsBinding.instance.addObserver(this);
+    _scheduleMidnightRefresh();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _initTeacherSession());
   }
 
-  Future<void> _loadInitialData() async {
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _midnightTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      final teacherId = context.read<AuthProvider>().profile?.id;
+      if (teacherId != null) {
+        context.read<TeacherProvider>().loadDashboard(teacherId, silent: true);
+      }
+    }
+  }
+
+  void _scheduleMidnightRefresh() {
+    _midnightTimer?.cancel();
+    final now = DateTime.now();
+    final nextMidnight = DateTime(now.year, now.month, now.day + 1, 0, 0, 2);
+    _midnightTimer = Timer(nextMidnight.difference(now), () {
+      if (!mounted) return;
+      final teacherId = context.read<AuthProvider>().profile?.id;
+      if (teacherId != null) {
+        context.read<TeacherProvider>().loadDashboard(teacherId, silent: true);
+      }
+      _scheduleMidnightRefresh();
+    });
+  }
+
+  Future<void> _initTeacherSession() async {
     final teacherId = context.read<AuthProvider>().profile?.id;
     if (teacherId == null) return;
+    await ReminderService.instance.handleNonStudentSignedIn(teacherId);
+    if (!mounted) return;
     final teacher = context.read<TeacherProvider>();
+    teacher.subscribeDashboardRealtime(teacherId);
     await Future.wait([
       teacher.loadDashboard(teacherId),
       teacher.loadClasses(teacherId),

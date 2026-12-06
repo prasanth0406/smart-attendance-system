@@ -7,6 +7,7 @@ import '../models/user_profile.dart';
 import '../providers/auth_provider.dart';
 import '../providers/student_provider.dart';
 import '../providers/teacher_provider.dart';
+import '../services/reminder_service.dart';
 
 /// Shared profile tab for both Teacher and Student portals.
 class ProfileTab extends StatelessWidget {
@@ -155,6 +156,10 @@ class ProfileTab extends StatelessWidget {
               },
             ),
           ),
+          if (!isTeacher) ...[
+            const SizedBox(height: 16),
+            _StudentRemindersCard(userId: profile.id),
+          ],
           const SizedBox(height: 24),
           FilledButton.icon(
             style: FilledButton.styleFrom(
@@ -276,5 +281,99 @@ class ProfileTab extends StatelessWidget {
 
     nameCtrl.dispose();
     idCtrl.dispose();
+  }
+}
+
+class _StudentRemindersCard extends StatefulWidget {
+  const _StudentRemindersCard({required this.userId});
+
+  final String userId;
+
+  @override
+  State<_StudentRemindersCard> createState() => _StudentRemindersCardState();
+}
+
+class _StudentRemindersCardState extends State<_StudentRemindersCard> {
+  bool _enabled = true;
+  bool _notificationsAllowed = true;
+  bool _showBlockedCard = false;
+  bool _loading = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadState();
+  }
+
+  Future<void> _loadState() async {
+    final enabled = await ReminderService.instance.isEnabledForUser(
+      widget.userId,
+    );
+    final allowed = await ReminderService.instance.areNotificationsAllowed();
+    final showBlocked = !allowed &&
+        enabled &&
+        await ReminderService.instance.consumeOneTimeBlockedNotice(
+          widget.userId,
+        );
+    if (!mounted) return;
+    setState(() {
+      _enabled = enabled;
+      _notificationsAllowed = allowed;
+      _showBlockedCard = showBlocked || (!allowed && enabled);
+      _loading = false;
+    });
+  }
+
+  Future<void> _toggle(bool value) async {
+    setState(() => _enabled = value);
+    final classes = context.read<StudentProvider>().classes;
+    await ReminderService.instance.setEnabledForUser(
+      userId: widget.userId,
+      enabled: value,
+      classes: classes,
+    );
+    final allowed = await ReminderService.instance.areNotificationsAllowed();
+    if (!mounted) return;
+    setState(() {
+      _notificationsAllowed = allowed;
+      _showBlockedCard = value && !allowed;
+    });
+    AppUtils.showSnackBar(
+      context,
+      value
+          ? 'Class reminders enabled (15 min & 10 min before class).'
+          : 'Class reminders turned off.',
+      isSuccess: value,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Card(
+          child: SwitchListTile(
+            secondary: const Icon(Icons.notifications_active_outlined),
+            title: const Text('Class reminders'),
+            subtitle: const Text(
+              'Alerts 15 min and 10 min before scheduled classes',
+            ),
+            value: _enabled,
+            onChanged: _loading ? null : _toggle,
+          ),
+        ),
+        if (_enabled && !_notificationsAllowed && _showBlockedCard) ...[
+          const SizedBox(height: 12),
+          BlockedNotificationsNoticeCard(
+            onOpenSettings: () async {
+              await ReminderService.instance.openSystemNotificationSettings();
+              await _loadState();
+            },
+            onDismiss: () => setState(() => _showBlockedCard = false),
+          ),
+        ],
+      ],
+    );
   }
 }

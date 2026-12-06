@@ -12,6 +12,7 @@ import 'core/utils/app_utils.dart';
 import 'providers/auth_provider.dart';
 import 'providers/student_provider.dart';
 import 'providers/teacher_provider.dart';
+import 'services/reminder_service.dart';
 import 'services/session_timeout_service.dart';
 
 Future<void> main() async {
@@ -39,6 +40,12 @@ Future<void> main() async {
     publishableKey: anonKey,
     httpClient: createResilientHttpClient(),
   );
+
+  try {
+    await ReminderService.instance.initialize();
+  } catch (_) {
+    // Non-fatal: reminders retry initialization on shell load.
+  }
 
   runApp(const SmartAttendanceApp());
 }

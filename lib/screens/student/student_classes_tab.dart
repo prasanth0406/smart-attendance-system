@@ -1,11 +1,14 @@
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/constants/app_constants.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/app_utils.dart';
+import '../../models/classroom.dart';
 import '../../providers/auth_provider.dart';
 import '../../providers/student_provider.dart';
+import '../../services/reminder_service.dart';
 import '../../widgets/empty_state.dart';
 import '../../widgets/loading_skeleton.dart';
 
@@ -75,50 +78,78 @@ class StudentClassesTab extends StatelessWidget {
                           isLow ? AppTheme.absentColor : AppTheme.presentColor;
 
                       return Card(
-                        child: Padding(
-                          padding: const EdgeInsets.all(16),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                children: [
-                                  Container(
-                                    width: 48,
-                                    height: 48,
-                                    decoration: BoxDecoration(
-                                      gradient: AppTheme.studentGradient,
-                                      borderRadius: BorderRadius.circular(14),
-                                    ),
-                                    child: Center(
-                                      child: Text(
-                                        cls.name.isNotEmpty
-                                            ? cls.name[0].toUpperCase()
-                                            : 'C',
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 19,
-                                          fontWeight: FontWeight.w800,
-                                        ),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(18),
+                          onTap: () => context.push(
+                            '/student/class/${cls.id}',
+                            extra: cls,
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.all(16),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    Container(
+                                      width: 48,
+                                      height: 48,
+                                      decoration: BoxDecoration(
+                                        gradient: AppTheme.studentGradient,
+                                        borderRadius: BorderRadius.circular(14),
                                       ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 14),
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          cls.name,
-                                          style: theme.textTheme.titleMedium
-                                              ?.copyWith(
+                                      child: Center(
+                                        child: Text(
+                                          cls.name.isNotEmpty
+                                              ? cls.name[0].toUpperCase()
+                                              : 'C',
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 19,
                                             fontWeight: FontWeight.w800,
                                           ),
                                         ),
-                                        const SizedBox(height: 2),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 14),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            cls.name,
+                                            style: theme.textTheme.titleMedium
+                                                ?.copyWith(
+                                              fontWeight: FontWeight.w800,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            '${cls.subject}${cls.teacherName != null ? ' • ${cls.teacherName}' : ''}',
+                                            style: theme.textTheme.bodySmall
+                                                ?.copyWith(
+                                              color: theme
+                                                  .colorScheme.onSurfaceVariant,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    Column(
+                                      crossAxisAlignment: CrossAxisAlignment.end,
+                                      children: [
                                         Text(
-                                          '${cls.subject}${cls.teacherName != null ? ' • ${cls.teacherName}' : ''}',
-                                          style: theme.textTheme.bodySmall
+                                          '${pct.toStringAsFixed(1)}%',
+                                          style: theme.textTheme.titleLarge
+                                              ?.copyWith(
+                                            fontWeight: FontWeight.w900,
+                                            color: accent,
+                                          ),
+                                        ),
+                                        Text(
+                                          'Attendance',
+                                          style: theme.textTheme.labelSmall
                                               ?.copyWith(
                                             color: theme
                                                 .colorScheme.onSurfaceVariant,
@@ -126,51 +157,64 @@ class StudentClassesTab extends StatelessWidget {
                                         ),
                                       ],
                                     ),
+                                  ],
+                                ),
+                                const SizedBox(height: 12),
+                                ClipRRect(
+                                  borderRadius: BorderRadius.circular(999),
+                                  child: LinearProgressIndicator(
+                                    minHeight: 7,
+                                    value: (pct / 100).clamp(0.0, 1.0),
+                                    backgroundColor:
+                                        accent.withValues(alpha: 0.14),
+                                    valueColor:
+                                        AlwaysStoppedAnimation<Color>(accent),
                                   ),
-                                  Column(
-                                    crossAxisAlignment: CrossAxisAlignment.end,
-                                    children: [
+                                ),
+                                const SizedBox(height: 10),
+                                Wrap(
+                                  spacing: 12,
+                                  runSpacing: 4,
+                                  children: [
+                                    Text(
+                                      'P: ${cls.presentCount ?? 0}  L: ${cls.lateCount ?? 0}  A: ${cls.absentCount ?? 0}',
+                                      style: theme.textTheme.labelSmall?.copyWith(
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                    if (cls.attendanceMaxMarks != null &&
+                                        cls.marks != null)
                                       Text(
-                                        '${pct.toStringAsFixed(0)}%',
-                                        style: theme.textTheme.titleLarge
-                                            ?.copyWith(
-                                          fontWeight: FontWeight.w900,
-                                          color: accent,
+                                        'Attendance marks: ${Classroom.formatCompactNumber(cls.marks!)} / ${Classroom.formatCompactNumber(cls.attendanceMaxMarks!)}',
+                                        style: theme.textTheme.labelSmall?.copyWith(
+                                          color: theme.colorScheme.primary,
+                                          fontWeight: FontWeight.w800,
                                         ),
                                       ),
-                                      Text(
-                                        'Attendance',
-                                        style: theme.textTheme.labelSmall
-                                            ?.copyWith(
-                                          color: theme
-                                              .colorScheme.onSurfaceVariant,
-                                        ),
+                                  ],
+                                ),
+                                const SizedBox(height: 6),
+                                Row(
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Text(
+                                      cls.hasSchedule
+                                          ? cls.scheduleSummary
+                                          : 'Class Code: ${cls.classCode}',
+                                      style: theme.textTheme.labelSmall?.copyWith(
+                                        color: theme.colorScheme.onSurfaceVariant,
+                                        fontWeight: FontWeight.w600,
                                       ),
-                                    ],
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 12),
-                              ClipRRect(
-                                borderRadius: BorderRadius.circular(999),
-                                child: LinearProgressIndicator(
-                                  minHeight: 7,
-                                  value: (pct / 100).clamp(0.0, 1.0),
-                                  backgroundColor:
-                                      accent.withValues(alpha: 0.14),
-                                  valueColor:
-                                      AlwaysStoppedAnimation<Color>(accent),
+                                    ),
+                                    const Icon(
+                                      Icons.chevron_right_rounded,
+                                      size: 18,
+                                    ),
+                                  ],
                                 ),
-                              ),
-                              const SizedBox(height: 8),
-                              Text(
-                                'Class Code: ${cls.classCode}',
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  color: theme.colorScheme.onSurfaceVariant,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
+                              ],
+                            ),
                           ),
                         ),
                       );
@@ -245,6 +289,13 @@ class StudentClassesTab extends StatelessWidget {
         studentId: studentId,
         classCode: codeCtrl.text,
       );
+      if (joined != null && context.mounted) {
+        await ReminderService.instance.syncStudentReminders(
+          userId: studentId,
+          classes: student.classes,
+          requestPermissionsIfNeeded: true,
+        );
+      }
       if (context.mounted) {
         AppUtils.showSnackBar(
           context,

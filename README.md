@@ -97,6 +97,42 @@ What **BLE proximity + rotating QR** guarantees and what it does **not**:
 >
 > When testing on a single phone, emulator, or Chrome, turn off the **"Require Bluetooth proximity"** toggle on the Start Attendance screen—students will skip the BLE check and immediately verify using the 10-second rotating QR or rotating 6-digit code.
 
+## Class Schedule, Local Reminders, Attendance Math & Exports
+
+### 1. Class Schedule & Grading Settings (`20261206000003_class_schedule_and_attendance_math.sql`)
+- `public.classes` includes:
+  - `days_of_week integer[]` (`1 = Mon .. 7 = Sun`)
+  - `start_time time`, `end_time time` (`end_time > start_time`), `timezone text` (default `'Asia/Kolkata'`)
+  - `attendance_max_marks numeric(6,2)` (optional; `null` hides marks)
+  - `late_counts_as numeric(3,2)` (default `1.00`, tunable from `0.00` to `1.00` per class)
+- Teachers set days, start/end times, and optional max marks when creating a class, and can edit schedule, max marks, and `late_counts_as` anytime in **Class Settings** (`ClassSettingsScreen`, with live `"Example: 80% attendance = X / max marks"` preview).
+
+### 2. Student-Only Local Class Reminders (`ReminderService`)
+- Enrolled students receive two local notifications before each scheduled class: **15 minutes** before and **10 minutes** before (`"<Class> class starts in 15 minutes (<Time>, <Subject>)"` and `"in 10 minutes"`).
+- Uses `flutter_local_notifications`, `timezone`, and `flutter_timezone` with `zonedSchedule` (`exactAllowWhileIdle` on Android, with inexact fallback if exact alarms are denied) over the next **14 days** (capped at the nearest **60** pending notifications on iOS due to Apple's 64-notification limit).
+- Re-syncs on app open, resume, joining a class, and Supabase Realtime changes on `classes` and `enrollments`; cancels stale alarms when a class is dropped, deleted, or rescheduled.
+- **Survives 5-minute auto logout**: reminders are keyed to the signed-in user ID and are NOT cancelled by inactivity/manual sign-out unless a different user signs in or notifications are disabled in **Profile -> Class reminders** (default ON; one-time blocked-notification notice offers **Open Settings**). Teachers do not receive reminders.
+- **Important honest limitations**:
+  - **Server push (FCM) is not included** in this app; all reminders are scheduled locally on the student's device while they have synced schedules.
+  - On devices with aggressive background battery/autostart restrictions (**Xiaomi/MIUI, Oppo/ColorOS, Vivo/FuntouchOS, Realme, OnePlus, Huawei**), scheduled local notifications or exact alarms may be delayed or killed by the OS if battery optimization / autostart is not exempted manually by the user.
+
+### 3. Finalization, Formulas & Timezone Rules
+- `finalize_session(p_session_id)` marks `is_active = false`, sets `finalized_at = now()`, and inserts `'absent'` rows into `attendance_records` for enrolled students with no record without overwriting existing rows.
+- Expired sessions are finalized automatically every minute via **`pg_cron`** (`finalize-expired-attendance-sessions`) and lazily inside dashboard/sheet/student RPCs (`get_teacher_dashboard`, `get_class_attendance_sheet`, `get_my_class_attendance`, `get_my_classes_attendance`).
+- Sessions are only counted for a student if `attendance_sessions.starts_at >= enrollments.joined_at`. All "today" and date boundaries evaluate in each class's timezone (default `Asia/Kolkata`).
+- **Percentage**: `ROUND(((present + late * late_counts_as) / total_counted_sessions) * 100, 2)`
+- **Marks**: `ROUND((percentage / 100) * attendance_max_marks, 2)` (`null` when max marks are unset)
+
+### 4. Excel & CSV Exports (`ExportService`)
+- **Per-Class Export** (Class Detail -> **Sheet** -> **Download Excel** / **Download CSV**): generates `ClassName_Attendance_YYYY-MM-DD.xlsx` (or `.csv`) off the UI thread via `Isolate.run` and opens the system share sheet (`share_plus`). Includes class header rows (Class Name, Subject, Teacher, Date Range, Generated On), `Roll No`, `Student Name`, per-session `P`/`L`/`A`/`-` columns, `Present`, `Late`, `Absent`, `Total Sessions`, formatted `Attendance %`, and `Marks`, with `< 75%` rows highlighted in red.
+- **All-Classes Summary Export** (Teacher Dashboard export icon): generates a consolidated Excel workbook (one row per class per student) with the same totals and `< 75%` highlighting.
+
+### 5. Testing Schedule, Reminders & Exports on Real Phones
+1. **Teacher**: Create a class selecting specific days, start/end times, and optional `Attendance marks (out of)` (e.g. `5`). Open the class -> **Settings** to tune `Late counts as` and verify the `80%` marks preview updates live.
+2. **Student Reminders**: Join that class on a physical Android (13+) or iOS phone, grant notification (and exact alarm) permissions, check **Profile -> Class reminders** is ON, then either wait out the 5-minute auto-logout or force-close and verify scheduled alerts still fire 15 and 10 minutes before start time.
+3. **Finalization & Student Marks**: Start and end a session (or let it expire past its window), confirm absent students receive `'absent'` rows, and check **Student Home / My Classes / Class Detail** for `"Attendance marks: X / Y"` and the calculation breakdown.
+4. **Exports**: Open Teacher **Class Detail -> Sheet**, tap **Download Excel** and **Download CSV** (and Dashboard export icon for all classes), and open the shared file in Excel / Google Sheets / Files.
+
 ## Folder Structure
 
 ```text
