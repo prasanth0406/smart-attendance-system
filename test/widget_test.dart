@@ -11,6 +11,7 @@ import 'package:smart_attendance_system/models/attendance_record.dart';
 import 'package:smart_attendance_system/models/report_models.dart';
 import 'package:smart_attendance_system/models/user_profile.dart';
 import 'package:smart_attendance_system/screens/auth/otp_verify_screen.dart';
+import 'package:smart_attendance_system/services/face_auth_service.dart';
 import 'package:smart_attendance_system/services/face_embedding_service.dart';
 import 'package:smart_attendance_system/widgets/status_badge.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -196,6 +197,16 @@ void main() {
         'left',
         'right',
       ]);
+      expect(FacePoseStep.front.prompt, startsWith('Step 1 of 3'));
+      expect(FacePoseStep.slightLeft.prompt, startsWith('Step 2 of 3'));
+      expect(FacePoseStep.slightRight.prompt, startsWith('Step 3 of 3'));
+      expect(
+        const FaceAuthException(
+          message: 'Not registered',
+          code: 'face_not_registered',
+        ).isNotRegistered,
+        isTrue,
+      );
       expect(
         AppUtils.isFaceRequiredError(
           const PostgrestException(message: 'face_required: Expired pass'),

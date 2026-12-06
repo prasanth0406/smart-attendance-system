@@ -11,12 +11,13 @@ A complete Flutter + Supabase mobile and web attendance management application w
     - Sign Up with automatic profile creation (`profiles` table via `auth.users` trigger) and password reset via email
   - **Student-Only Attendance Face Verification (`camera`, `google_mlkit_face_detection`, `tflite_flutter`, `pgvector`)**
 
-## Student Attendance Face Verification
+## Student Attendance Face Registration & Verification
 
-> Teachers use email + password only and have no face enrollment, verification, or settings anywhere in the app. Face verification runs exclusively for students when tapping **Mark Attendance** (before BLE proximity check and QR/manual code submission).
+> Teachers use email + password + email OTP only and have no face registration, verification, or face settings anywhere in the app. Face registration happens exclusively during **Student Create Account** (or on login as **"Complete your registration"** if incomplete).
 
 ### Bundled Model & License
 - **Model**: `assets/models/mobile_facenet.tflite` — **Qualcomm MobileFaceNet** (`[1, 3, 112, 112]` NCHW RGB `[0.0, 1.0]` input -> L2-normalized `128`-dim embedding).
+- **Preprocessing**: Shared identical pipeline in `FaceEmbeddingService` for both registration and verification (upright rotation -> bounding box 1.25x crop + eye-landmark leveling -> 112x112 RGB `[0.0, 1.0]` -> L2-normalized `128`-d vector).
 - **License**: **Apache-2.0** (sourced from OpenWallet Foundation `multipaz`).
 
 ### Threshold Constants (`AppConstants` & Edge Functions)
@@ -25,34 +26,44 @@ A complete Flutter + Supabase mobile and web attendance management application w
 - **Lockout Policy**: `5` consecutive failed verification attempts lock face verification for `15` minutes (`HTTP 429 rate_limited`)
 - **Verification Window**: Single-use `5`-minute `face_verifications` pass consumed by `mark_attendance`
 
-### Student Attendance Flow & On-Device Pipeline
-1. **Mark Attendance Tap**:
-   - Checks if the student has enrolled face data (`has_face_enrolled()`).
-   - **If not enrolled yet**: Shows consent text (explaining numeric embeddings only, attendance-only use, and anytime deletion in Profile), then captures **3 pose embeddings** (`front`, `left`, `right`) via `face-enroll`, and immediately continues into verification.
-   - **If enrolled**: Proceeds straight to verification.
-2. **Blink Verification (`face-verify`)**:
-   - Enforces one complete **blink** (`open -> closed -> open` via ML Kit eye-open probabilities), then silently captures up to 3 quick frames, averages and L2-normalizes the embedding off the UI thread (`Isolate.run` + `IsolateInterpreter`), and verifies on the server.
-   - On match, Supabase records a single-use 5-minute row in `face_verifications`.
+### Student Face Registration & Attendance Flow
+1. **Student Create Account (`face-enroll`)**:
+   - Student fills out Create Account (name, email, roll number, password, confirm password) -> taps **Create Student Account** -> account & session are created -> immediately opens the **Face Registration** screen.
+   - Displays consent first (embeddings stored strictly as numbers, never photos, used only to verify attendance, deletable anytime in Profile).
+   - Captures **3 pose embeddings** with a **"Step 1 of 3"** progress indicator: `(1)` look straight (`front`), `(2)` turn head slightly left (`left`), `(3)` turn head slightly right (`right`), requiring exactly one centered, well-lit face per step.
+   - `face-enroll` validates student JWT (rejects teachers with `403`), checks 128-d vector size and all 3 poses, verifies mean pairwise cosine consistency (`>= 0.65`), and stores 3 rows in `face_embeddings` (`vector(128)`).
+   - If the student cancels or closes the app mid-registration, their next password login routes them to **"Complete your registration"** before Student Home, and **Mark Attendance** is blocked until done.
+2. **Mark Attendance — 1-Step Face Verification (`face-verify`)**:
+   - Tapping **Mark Attendance** runs a **single-step blink check** (`eyes open -> closed -> open` via ML Kit), then silently captures 3 quick frames, averages and L2-normalizes the 128-d embedding off the UI thread (`Isolate.run` + `IsolateInterpreter`), and sends it to `face-verify`.
+   - `face-verify` compares on the server against that student's stored `face_embeddings` (`cosine similarity >= 0.60`), never returns embeddings, and writes a single-use 5-minute row in `face_verifications`.
+   - If the student has no stored embeddings, `face-verify` returns `face_not_registered` and the app routes them to **"Complete your registration"**.
+   - **5** failed verification attempts lock face verification for **15 minutes**.
 3. **Attendance Check (`mark_attendance`)**:
-   - Student proceeds to the existing **BLE proximity check -> rotating QR scanner / 6-digit code**.
-   - `mark_attendance` validates the rotating token/BLE proof AND requires an unused, unexpired `face_verifications` row for `auth.uid()` (marking it `used = true` on success, or returning `face_required` to send the student back to face verification).
+   - Student proceeds to **BLE proximity check -> rotating QR scanner / 6-digit code**.
+   - `mark_attendance` validates the rotating token/BLE proof AND requires an unused, unexpired `face_verifications` row for `auth.uid()` (marking `used = true` on success, or raising `face_required`).
 4. **Privacy Deletion (`face-delete`)**:
-   - Student Profile displays a **Delete my face data** button that deletes all stored `face_embeddings` and active `face_verifications`.
+   - Student Profile displays a small student-only **Delete my face data** button (no Re-enroll option). Deleting removes all stored `face_embeddings` and active `face_verifications`; at the next login (or Mark Attendance attempt), the student is routed to **"Complete your registration"** again.
 
 ### Supabase Tables & Edge Functions
+- **Tables** (all with RLS enabled and zero client read/write policies):
+  - `public.face_embeddings`: `id`, `user_id`, `embedding vector(128)`, `pose` (`front` | `left` | `right`), `model_version` (`mobilefacenet_v1_112_128`), `created_at`.
+  - `public.face_verifications`: `id`, `user_id`, `verified_at`, `expires_at` (`+5m`), `used`.
+  - `public.face_verify_attempts`: `id`, `user_id`, `ip`, `success`, `created_at`.
 - **Migrations**:
   - `20261205000005_face_auth_pgvector.sql`: enables `vector` (`pgvector`), creates `face_embeddings` (zero client RLS policies), and `match_face_embedding(uuid, vector(128))`.
   - `20261206000001_student_only_face_verification.sql`: removes any teacher `face_embeddings`, renames `face_login_attempts` -> `face_verify_attempts`, creates `face_verifications` (`5`-minute single-use passes, zero client RLS policies), restricts `has_face_enrolled()` to students, and updates `mark_attendance` to enforce & consume `face_verifications`.
   - `20261206000002_teacher_login_otps.sql`: creates `login_otps` (salted SHA-256 OTP hashes, 5-min TTL, 5 max attempts, single-use) and `login_password_attempts` (15-min lockout after 5 bad passwords), both with RLS enabled and zero client policies.
 - **Edge Functions** (`supabase/functions/`):
-  - **Teacher OTP**: `login-start` (verifies password via throwaway anon client, checks real `profiles.role`, emails teacher OTP via Brevo using `BREVO_API_KEY` + `OTP_SENDER_EMAIL` or returns `magiclink` token for students), `login-verify` (constant-time SHA-256 comparison -> `magiclink` `token_hash`), `login-resend` (60s cooldown, max 5/hour, invalidates older OTPs).
-  - **Student Face**: `face-enroll` (student-only JWT, 3 pose samples), `face-verify` (student-only JWT, single averaged embedding, lockout + 5-min verification record), `face-delete` (JWT delete).
+  - **Teacher OTP**: `login-start`, `login-verify`, `login-resend` (via Brevo).
+  - **Student Face**: `face-enroll` (student-only JWT, 3 distinct pose samples), `face-verify` (student-only JWT, single averaged embedding, `face_not_registered` when missing, 5-attempt/15-min lockout + 5-min verification record), `face-delete` (JWT delete).
 
-### Testing Face Attendance on a Real Phone
+### Testing Face Registration & Attendance on a Real Phone
 1. Run `flutter run` on an Android (API 23+, arm64) or iOS (15+) phone.
-2. Sign in as a **Teacher** -> confirm no face option exists in Profile or **Start Attendance** (QR + BLE session starts immediately).
-3. Sign in as a **Student** -> tap **Scan QR / Enter Code** -> accept face consent -> capture `straight`, `slight left`, `slight right` -> blink once to verify -> pass BLE check & scan QR to mark attendance.
-4. Open **Profile -> Delete my face data** to delete embeddings and confirm the next **Mark Attendance** tap triggers enrollment again.
+2. Sign up / sign in as a **Teacher** -> confirm no face step exists during signup, Profile, or **Start Attendance**.
+3. Sign up as a new **Student** -> tap **Create Student Account** -> accept face consent -> complete `Step 1 of 3` (straight), `Step 2 of 3` (slight left), `Step 3 of 3` (slight right) -> confirm routing to **Student Home**.
+4. Test incomplete registration: create another student, tap **Cancel** on consent (or force-close mid-capture), sign back in with password -> confirm routing to **"Complete your registration"** before Student Home.
+5. On Student Home, tap **Scan QR / Enter Code** -> blink once -> wait for verification -> pass BLE check & scan QR to mark attendance.
+6. Open **Profile -> Delete my face data**, log out, and log back in -> confirm routing to **"Complete your registration"**.
 - **Dynamic 10-Second Rotating QR & Fallback Code**
   - Server-side HMAC-SHA256 secrets stored in `session_secrets` (zero direct RLS table access)
   - QR rotates every 10 seconds (`{"s": session_id, "t": token}`) aligned to the server's 10-second slot boundary with early prefetch and a 10-second grace window (`slot` and `slot - 1`) for network lag

@@ -293,7 +293,7 @@ class _StudentFacePrivacyButton extends StatelessWidget {
       builder: (ctx) => AlertDialog(
         title: const Text('Delete Face Data'),
         content: const Text(
-          'This permanently deletes your stored face embeddings from the server. You will be asked to enroll again the next time you mark attendance.',
+          'This permanently deletes your stored face embeddings from the server. At your next login, you will be routed to complete face registration again before marking attendance.',
         ),
         actions: [
           TextButton(

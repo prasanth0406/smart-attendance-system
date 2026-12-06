@@ -35,6 +35,8 @@ class AuthProvider extends ChangeNotifier {
   ThemeMode _themeMode = ThemeMode.system;
 
   bool _hasFaceEnrolled = false;
+  bool _needsFaceRegistration = false;
+  bool _faceRegistrationFromSignUp = false;
   OtpChallengeResult? _pendingOtpChallenge;
   String? _pendingOtpCode;
 
@@ -50,6 +52,9 @@ class AuthProvider extends ChangeNotifier {
 
   bool get hasFaceEnrolled =>
       _profile?.role == UserRole.student && _hasFaceEnrolled;
+  bool get needsFaceRegistration =>
+      _profile?.role == UserRole.student && _needsFaceRegistration;
+  bool get faceRegistrationFromSignUp => _faceRegistrationFromSignUp;
 
   void toggleThemeMode() {
     if (_themeMode == ThemeMode.dark) {
@@ -118,6 +123,8 @@ class AuthProvider extends ChangeNotifier {
         _profile = null;
         _status = AuthStatus.unauthenticated;
         _hasFaceEnrolled = false;
+        _needsFaceRegistration = false;
+        _faceRegistrationFromSignUp = false;
         notifyListeners();
       } else if (event == AuthChangeEvent.signedIn ||
           event == AuthChangeEvent.tokenRefreshed) {
@@ -136,6 +143,8 @@ class AuthProvider extends ChangeNotifier {
       _profile = null;
       _status = AuthStatus.unauthenticated;
       _hasFaceEnrolled = false;
+      _needsFaceRegistration = false;
+      _faceRegistrationFromSignUp = false;
       notifyListeners();
       return;
     }
@@ -150,14 +159,23 @@ class AuthProvider extends ChangeNotifier {
         _profile = loaded;
         _status = AuthStatus.authenticated;
         await _refreshFaceEnrollmentStatus(loaded);
+        _needsFaceRegistration =
+            loaded.role == UserRole.student && !_hasFaceEnrolled;
+        _faceRegistrationFromSignUp = false;
       } else {
         await _authService.signOut();
         _profile = null;
         _status = AuthStatus.unauthenticated;
+        _hasFaceEnrolled = false;
+        _needsFaceRegistration = false;
+        _faceRegistrationFromSignUp = false;
       }
     } catch (_) {
       _profile = null;
       _status = AuthStatus.unauthenticated;
+      _hasFaceEnrolled = false;
+      _needsFaceRegistration = false;
+      _faceRegistrationFromSignUp = false;
     }
     notifyListeners();
   }
@@ -193,6 +211,9 @@ class AuthProvider extends ChangeNotifier {
       _status = AuthStatus.authenticated;
       if (result.profile != null) {
         await _refreshFaceEnrollmentStatus(result.profile!);
+        _needsFaceRegistration =
+            result.profile!.role == UserRole.student && !_hasFaceEnrolled;
+        _faceRegistrationFromSignUp = false;
       }
       return true;
     } on RoleMismatchException catch (e) {
@@ -286,6 +307,19 @@ class AuthProvider extends ChangeNotifier {
     }
   }
 
+  /// Marks the active student as requiring face registration and routes
+  /// them to the registration screen before Student Home / Mark Attendance.
+  void requireFaceRegistration({String? message}) {
+    if (_profile?.role != UserRole.student) return;
+    _hasFaceEnrolled = false;
+    _needsFaceRegistration = true;
+    _faceRegistrationFromSignUp = false;
+    if (message != null) {
+      _errorMessage = message;
+    }
+    notifyListeners();
+  }
+
   /// Enrolls 3 pose face samples for the currently signed-in student.
   Future<bool> enrollStudentFaceSamples(List<FaceSamplePayload> samples) async {
     final current = _profile;
@@ -299,6 +333,8 @@ class AuthProvider extends ChangeNotifier {
     try {
       await _faceAuthService.enrollStudentFace(samples: samples);
       _hasFaceEnrolled = true;
+      _needsFaceRegistration = false;
+      _faceRegistrationFromSignUp = false;
       notifyListeners();
       return true;
     } catch (e) {
@@ -321,6 +357,15 @@ class AuthProvider extends ChangeNotifier {
     try {
       await _faceAuthService.verifyStudentFace(embedding: embedding);
       return true;
+    } on FaceAuthException catch (e) {
+      if (e.isNotRegistered) {
+        _hasFaceEnrolled = false;
+        _needsFaceRegistration = true;
+        _faceRegistrationFromSignUp = false;
+      }
+      _errorMessage = e.message;
+      notifyListeners();
+      return false;
     } catch (e) {
       _errorMessage = AppUtils.extractErrorMessage(e);
       notifyListeners();
@@ -377,9 +422,15 @@ class AuthProvider extends ChangeNotifier {
         _profile = result.profile;
         _status = AuthStatus.authenticated;
         await _refreshFaceEnrollmentStatus(result.profile!);
+        _needsFaceRegistration =
+            result.profile!.role == UserRole.student && !_hasFaceEnrolled;
+        _faceRegistrationFromSignUp =
+            result.profile!.role == UserRole.student && _needsFaceRegistration;
       } else {
         _profile = null;
         _status = AuthStatus.unauthenticated;
+        _needsFaceRegistration = false;
+        _faceRegistrationFromSignUp = false;
       }
       return result;
     } catch (e) {
@@ -448,6 +499,8 @@ class AuthProvider extends ChangeNotifier {
       _profile = null;
       _status = AuthStatus.unauthenticated;
       _hasFaceEnrolled = false;
+      _needsFaceRegistration = false;
+      _faceRegistrationFromSignUp = false;
       _pendingOtpChallenge = null;
       _pendingOtpCode = null;
       _errorMessage = null;

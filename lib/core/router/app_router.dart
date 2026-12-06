@@ -8,6 +8,7 @@ import '../../screens/auth/login_screen.dart';
 import '../../screens/auth/otp_verify_screen.dart';
 import '../../screens/auth/signup_screen.dart';
 import '../../screens/auth/splash_screen.dart';
+import '../../screens/student/face_enroll_screen.dart';
 import '../../screens/student/mark_attendance_screen.dart';
 import '../../screens/student/student_shell_screen.dart';
 import '../../screens/teacher/class_detail_screen.dart';
@@ -38,7 +39,11 @@ GoRouter createAppRouter(AuthProvider authProvider) {
       }
 
       final isTeacher = authProvider.profile!.role == UserRole.teacher;
-      final defaultHome = isTeacher ? '/teacher' : '/student';
+      final needsFaceRegistration =
+          !isTeacher && authProvider.needsFaceRegistration;
+      final defaultHome = isTeacher
+          ? '/teacher'
+          : (needsFaceRegistration ? '/student/face-enroll' : '/student');
 
       if (location == '/splash' ||
           location == '/login' ||
@@ -50,8 +55,16 @@ GoRouter createAppRouter(AuthProvider authProvider) {
       if (isTeacher && !location.startsWith('/teacher')) {
         return '/teacher';
       }
-      if (!isTeacher && !location.startsWith('/student')) {
-        return '/student';
+      if (!isTeacher) {
+        if (needsFaceRegistration && location != '/student/face-enroll') {
+          return '/student/face-enroll';
+        }
+        if (!needsFaceRegistration && location == '/student/face-enroll') {
+          return '/student';
+        }
+        if (!location.startsWith('/student')) {
+          return '/student';
+        }
       }
 
       return null;
@@ -128,6 +141,10 @@ GoRouter createAppRouter(AuthProvider authProvider) {
         path: '/student',
         builder: (context, state) => const StudentShellScreen(),
         routes: [
+          GoRoute(
+            path: 'face-enroll',
+            builder: (context, state) => const FaceEnrollScreen(),
+          ),
           GoRoute(
             path: 'mark-attendance',
             builder: (context, state) {

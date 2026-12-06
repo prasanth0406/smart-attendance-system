@@ -127,8 +127,8 @@ Deno.serve(async (req: Request) => {
     if (!enrolledCount || enrolledCount === 0) {
       return jsonError(
         400,
-        "not_enrolled",
-        "No enrolled face data was found for this account. Please set up your face first.",
+        "face_not_registered",
+        "Face registration is incomplete. Please complete your face registration first.",
       );
     }
 

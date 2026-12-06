@@ -322,7 +322,7 @@ class FaceCameraCaptureState extends State<FaceCameraCapture> {
         _faceOk = true;
         _guidance = widget.silentVerificationCapture
             ? 'Verifying identity...'
-            : 'Capturing ${stepIndex + 1}/${widget.poseSteps.length}...';
+            : 'Capturing step ${stepIndex + 1} of ${widget.poseSteps.length}...';
       });
 
       final embedding = await _faceService.extractEmbeddingFromCameraImage(
@@ -382,6 +382,8 @@ class FaceCameraCaptureState extends State<FaceCameraCapture> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final total = widget.poseSteps.length;
+    final currentStep =
+        total == 0 ? 0 : (_captured.length + 1).clamp(1, total);
     final progress =
         total == 0 ? 0.0 : (_captured.length / total).clamp(0.0, 1.0);
 
@@ -507,7 +509,7 @@ class FaceCameraCaptureState extends State<FaceCameraCapture> {
                             const SizedBox(width: 6),
                             Text(
                               !widget.requireBlinkLiveness
-                                  ? 'Capture Step ${_captured.length.clamp(0, total)}/$total'
+                                  ? 'Step $currentStep of $total'
                                   : (_livenessPassed
                                       ? 'Verifying Face'
                                       : 'Liveness Check (Blink)'),
@@ -545,6 +547,28 @@ class FaceCameraCaptureState extends State<FaceCameraCapture> {
           ),
         ),
         const SizedBox(height: 14),
+        if (!widget.requireBlinkLiveness && total > 0) ...[
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                _captureDone
+                    ? 'Step $total of $total'
+                    : 'Step $currentStep of $total',
+                style: theme.textTheme.labelLarge?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              Text(
+                '${_captured.length}/$total captured',
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+        ],
         ClipRRect(
           borderRadius: BorderRadius.circular(999),
           child: LinearProgressIndicator(

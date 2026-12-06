@@ -15,9 +15,9 @@ import '../core/constants/app_constants.dart';
 
 /// Enrollment capture steps matching the backend 3-pose schema.
 enum FacePoseStep {
-  front('front', 'Step 1/3: Look straight at the camera'),
-  slightLeft('left', 'Step 2/3: Turn head slightly left'),
-  slightRight('right', 'Step 3/3: Turn head slightly right');
+  front('front', 'Step 1 of 3: Look straight at the camera'),
+  slightLeft('left', 'Step 2 of 3: Turn head slightly left'),
+  slightRight('right', 'Step 3 of 3: Turn head slightly right');
 
   const FacePoseStep(this.wireName, this.prompt);
 
@@ -355,7 +355,7 @@ class FaceEmbeddingService {
     if (dxRatio > maxCenterOffsetRatio || dyRatio > maxCenterOffsetRatio) {
       return FaceFrameAssessment(
         isAcceptable: false,
-        guidance: 'Look straight',
+        guidance: 'Center your face',
         face: face,
         rotationDegrees: usedRotation.rawValue,
       );

@@ -15,7 +15,6 @@ import '../../services/face_embedding_service.dart';
 import '../../widgets/empty_state.dart';
 import '../../widgets/face_camera_capture.dart';
 import '../../widgets/status_badge.dart';
-import 'face_enroll_screen.dart';
 
 enum _MarkMode { scan, manual }
 
@@ -103,14 +102,11 @@ class _MarkAttendanceScreenState extends State<MarkAttendanceScreen>
     if (!mounted) return;
 
     if (!enrolled) {
-      final didEnroll = await Navigator.of(context).push<bool>(
-        MaterialPageRoute<bool>(builder: (_) => const FaceEnrollScreen()),
-      );
-      if (!mounted) return;
-      if (didEnroll != true) {
-        Navigator.of(context).pop();
-        return;
-      }
+      const msg =
+          'Please complete your face registration before marking attendance.';
+      AppUtils.showSnackBar(context, msg, isError: true);
+      auth.requireFaceRegistration(message: msg);
+      return;
     }
 
     setState(() {
@@ -142,6 +138,13 @@ class _MarkAttendanceScreenState extends State<MarkAttendanceScreen>
         _faceError = null;
       });
       await _initializeSessions();
+    } else if (auth.needsFaceRegistration) {
+      AppUtils.showSnackBar(
+        context,
+        auth.errorMessage ??
+            'Please complete your face registration before marking attendance.',
+        isError: true,
+      );
     } else {
       setState(() {
         _faceSubmitting = false;

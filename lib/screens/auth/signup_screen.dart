@@ -94,7 +94,9 @@ class _SignUpScreenState extends State<SignUpScreen> {
     } else {
       AppUtils.showSnackBar(
         context,
-        'Welcome, ${_nameCtrl.text.trim()}! Account created.',
+        isTeacher
+            ? 'Welcome, ${_nameCtrl.text.trim()}! Account created.'
+            : 'Account created! Complete face registration to finish.',
         isSuccess: true,
       );
     }

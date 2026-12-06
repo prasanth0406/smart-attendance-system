@@ -95,11 +95,20 @@ Deno.serve(async (req: Request) => {
     }
 
     const normalizedSamples: { pose: string; embedding: number[] }[] = [];
+    const seenPoses = new Set<string>();
     for (const sample of rawSamples) {
       const pose = String(sample?.pose ?? "").trim().toLowerCase();
       if (!VALID_POSES.has(pose)) {
         return jsonError(400, "bad_request", "Invalid pose label.");
       }
+      if (seenPoses.has(pose)) {
+        return jsonError(
+          400,
+          "bad_request",
+          "Duplicate pose label. Provide front, left, and right samples.",
+        );
+      }
+      seenPoses.add(pose);
       const normalized = l2Normalize(sample?.embedding);
       if (!normalized) {
         return jsonError(
@@ -133,6 +142,7 @@ Deno.serve(async (req: Request) => {
     }
 
     await admin.from("face_embeddings").delete().eq("user_id", userId);
+    await admin.from("face_verifications").delete().eq("user_id", userId);
 
     const rows = normalizedSamples.map((s) => ({
       user_id: userId,

@@ -4,6 +4,23 @@ import '../core/constants/app_constants.dart';
 import '../core/utils/app_utils.dart';
 import '../services/face_embedding_service.dart';
 
+/// Thrown by `face-enroll`, `face-verify`, or `face-delete` with server error code.
+class FaceAuthException implements Exception {
+  const FaceAuthException({
+    required this.message,
+    this.code,
+  });
+
+  final String message;
+  final String? code;
+
+  bool get isNotRegistered =>
+      code == 'face_not_registered' || code == 'not_enrolled';
+
+  @override
+  String toString() => message;
+}
+
 /// Single pose + normalized 128-d embedding sent during student enrollment.
 class FaceSamplePayload {
   const FaceSamplePayload({
@@ -76,22 +93,35 @@ class FaceAuthService {
     try {
       final res = await _client.functions.invoke(functionName, body: body);
       if (res.status < 200 || res.status >= 300) {
-        throw AuthException(
-          _extractFunctionMessage(res.data) ?? fallbackError,
-        );
+        throw _parseFunctionError(res.data, fallbackError);
       }
       final data = res.data;
       if (data is Map<String, dynamic>) return data;
       if (data is Map) return Map<String, dynamic>.from(data);
       return const {};
     } on FunctionException catch (e) {
-      throw AuthException(
-        _extractFunctionMessage(e.details) ?? fallbackError,
-      );
+      throw _parseFunctionError(e.details, fallbackError);
     } catch (e) {
-      if (e is AuthException) rethrow;
-      throw AuthException(AppUtils.extractErrorMessage(e));
+      if (e is FaceAuthException || e is AuthException) rethrow;
+      throw FaceAuthException(message: AppUtils.extractErrorMessage(e));
     }
+  }
+
+  static FaceAuthException _parseFunctionError(
+    dynamic payload,
+    String fallbackError,
+  ) {
+    final code = _extractFunctionCode(payload);
+    final msg = _extractFunctionMessage(payload) ?? fallbackError;
+    return FaceAuthException(message: msg, code: code);
+  }
+
+  static String? _extractFunctionCode(dynamic payload) {
+    if (payload is Map) {
+      final code = payload['error']?.toString().trim();
+      if (code != null && code.isNotEmpty) return code;
+    }
+    return null;
   }
 
   static String? _extractFunctionMessage(dynamic payload) {
